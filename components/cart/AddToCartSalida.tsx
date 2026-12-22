@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import SeatMap from '@/components/seats/SeatMap';
+import { Dialog } from '@/components/ui/dialog';
+import SeatDialogContent from '@/components/seats/SeatDialogContent';
 import { toast } from 'sonner';
 
 type Props = {
@@ -70,7 +70,7 @@ export default function AddToCartSalida({ packageId, packageSlug, date, seatSele
     const controller = new AbortController();
     seatAbortRef.current = controller;
     if (!opts?.silent) setError(null);
-    setSeatLoading(true);
+    if (!opts?.silent) setSeatLoading(true);
     try {
       const res = await fetch(
         `/api/seats/state?packageId=${encodeURIComponent(packageId)}&date=${encodeURIComponent(date)}`,
@@ -220,52 +220,8 @@ export default function AddToCartSalida({ packageId, packageSlug, date, seatSele
       {error && <p className="text-xs text-red-600">{error}</p>}
 
       <Dialog open={dialogOpen} onOpenChange={(open) => setDialogOpen(open)}>
-        <DialogContent className="w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-3xl md:w-full md:max-w-4xl">
-          <div className="flex max-h-[85vh] flex-col">
-            <div className="border-b border-gray-200 px-6 py-4">
-              <DialogHeader className="gap-1">
-                <DialogTitle>Elegí tus butacas</DialogTitle>
-                <div className="text-sm text-gray-500">
-                  Seleccioná <span className="font-semibold text-gray-900">{people}</span> butaca{people === 1 ? '' : 's'} · Elegidas:{' '}
-                  <span className="font-semibold text-gray-900">{selectedSeatIds.length}</span> / {people}
-                </div>
-              </DialogHeader>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-5">
-              {seatLoading ? (
-                <div className="animate-pulse space-y-3">
-                  <div className="h-4 w-40 rounded bg-gray-200" />
-                  <div className="h-[320px] w-full rounded-3xl bg-gray-100" />
-                  <div className="h-4 w-56 rounded bg-gray-200" />
-                </div>
-              ) : seatData && (seatData as any).enabled ? (
-                <SeatMap
-                  template={(seatData as any).template}
-                  seats={(seatData as any).seats}
-                  selectedSeatIds={selectedSeatIds}
-                  maxSelectable={people}
-                  onChangeSelected={setSelectedSeatIds}
-                />
-              ) : (
-                <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">
-                  Esta salida no tiene butacas configuradas.
-                </div>
-              )}
-            </div>
-
-            <div className="border-t border-gray-200 bg-white px-6 py-4">
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                  Cerrar
-                </Button>
-                <Button type="button" disabled={selectedSeatIds.length !== people} onClick={() => setDialogOpen(false)}>
-                  Confirmar
-                </Button>
-              </div>
-            </div>
-          </div>
-        </DialogContent>
+        <SeatDialogContent title="Elegí tus butacas" data={seatData?.enabled ? seatData : null}
+          loading={seatLoading} selected={selectedSeatIds} limit={people} onChange={setSelectedSeatIds} />
       </Dialog>
     </div>
   );

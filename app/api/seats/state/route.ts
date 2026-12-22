@@ -102,6 +102,7 @@ export async function GET(request: NextRequest) {
       rows: template.rows,
       cols: template.cols,
       aisleCols: template.aisleCols ?? [],
+      showRowLabels: template.showRowLabels !== false,
       startNumber: template.startNumber ?? 1,
       seats: template.seats ?? [],
       specialCells: template.specialCells ?? [],

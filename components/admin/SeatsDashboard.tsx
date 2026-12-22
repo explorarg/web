@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import type { Paquete } from '@/types';
-import SeatMap from '@/components/seats/SeatMap';
+import SeatMap, { seatStates } from '@/components/seats/SeatMap';
 import type { DepartureSeat, SeatStatus } from '@/types';
 import { getReservaById } from '@/lib/reservas';
 import { buildSeatReportHtml, type SeatReportReservation } from '@/lib/seats/report';
@@ -61,23 +61,8 @@ function formatDepartureDate(value: string): string {
   }).format(parsed);
 }
 
-function translateSeatStatus(status: SeatStatus | string): { label: string; className: string } {
-  switch (status) {
-    case 'available':
-      return { label: 'Disponible', className: 'border-[#D9E8F7] bg-white text-[#334E71]' };
-    case 'held':
-      return { label: 'En proceso', className: 'border-[#A6DDE7] bg-[#F0FDFF] text-[#117C93]' };
-    case 'reserved':
-      return { label: 'Reservada', className: 'border-[#F4C77A] bg-[#FFF3DB] text-[#9A6B11]' };
-    case 'paid':
-      return { label: 'Pagada / Ocupada', className: 'border-[#2E7D5F] bg-[#1E6B4F] text-white' };
-    case 'blocked':
-      return { label: 'Bloqueada', className: 'border-[#F2C7D3] bg-[#FFF4F7] text-[#C24162]' };
-    case 'disabled':
-      return { label: 'No disponible', className: 'border-[#E0E8EF] bg-[#F6FAFD] text-[#7B8EA5]' };
-    default:
-      return { label: String(status), className: 'border-gray-200 bg-gray-50 text-gray-600' };
-  }
+function translateSeatStatus(status: SeatStatus) {
+  return seatStates[status];
 }
 
 const STATUS_ICONS: Record<string, React.ElementType> = {
@@ -447,6 +432,7 @@ export default function SeatsDashboard({ paquetes, initialPackageId, initialDate
                 template={data.template}
                 seats={seats}
                 selectedSeatIds={selectedSeatIds}
+                currency={paquete?.moneda ?? 'ARS'}
                 onSeatClick={handleSeatClick}
               />
             </div>

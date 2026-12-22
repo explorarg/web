@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { Loader2, Trash2, CheckCircle2, XCircle, TicketPercent } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
@@ -29,7 +29,7 @@ import type {
 import type { Vendor, ReferralLink } from '@/types/vendor';
 import type { DepartureSeat, Paquete, SeatLayoutTemplate } from '@/types';
 import { getVendors, getReferralLinksByVendor } from '@/lib/vendors';
-import SeatMap from '@/components/seats/SeatMap';
+import SeatDialogContent from '@/components/seats/SeatDialogContent';
 import {
   computeReservationPricing,
   getReservationExtraTotalAmount,
@@ -1222,33 +1222,9 @@ export default function AdminReservaForm({
 
       {/* Modal de butacas */}
       <Dialog open={seatDialogOpen} onOpenChange={setSeatDialogOpen}>
-        <DialogContent className="flex max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-h-[90dvh] sm:max-w-2xl">
-          <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:pl-6">
-            <DialogTitle>Seleccionar butacas</DialogTitle>
-            <DialogDescription>{seats.length} de {peopleTotal} seleccionadas · Adicional: {money(seats.reduce((sum, s) => sum + s.amount, 0))}</DialogDescription>
-          </DialogHeader>
-          <div className="min-h-0 min-w-0 overflow-auto overscroll-contain p-3 sm:p-6">
-            {seatLoading && (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
-              </div>
-            )}
-            {!seatLoading && !seatData && <Button type="button" variant="outline" onClick={fetchSeatMap}>Volver a cargar el mapa</Button>}
-            {seatData && (
-              <SeatMap
-                template={seatData.template}
-                seats={seatData.seats}
-                selectedSeatIds={form.selectedSeatIds}
-                onChangeSelected={(next) => handleFormChange('selectedSeatIds', next)}
-                maxSelectable={peopleTotal}
-                compact
-              />
-            )}
-          </div>
-          <div className="flex shrink-0 justify-end border-t p-3">
-            <Button type="button" onClick={() => setSeatDialogOpen(false)}>Listo</Button>
-          </div>
-        </DialogContent>
+        <SeatDialogContent title="Seleccionar butacas" data={seatData} loading={seatLoading}
+          selected={form.selectedSeatIds} limit={peopleTotal} currency={currency} onRetry={fetchSeatMap}
+          onChange={ids => handleFormChange('selectedSeatIds', ids)} />
       </Dialog>
     </div>
   );

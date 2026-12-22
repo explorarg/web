@@ -11,9 +11,10 @@ import PaqueteCard from '@/components/PaqueteCard';
 import SinglePassengerSurchargeBreakdown from '@/components/pricing/SinglePassengerSurchargeBreakdown';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import SeatMap from '@/components/seats/SeatMap';
+import SeatDialogContent from '@/components/seats/SeatDialogContent';
+import { cartSeatOptions, cartSeatSelection } from '@/lib/seats/cart-selection';
 import {
   Bookmark,
   Calendar,
@@ -150,7 +151,6 @@ export default function CartClient() {
   const [editSeatData, setEditSeatData] = useState<any | null>(null);
   const [editSelectedSeatIds, setEditSelectedSeatIds] = useState<string[]>([]);
   const [editSaving, setEditSaving] = useState(false);
-  const [editInitialSeatLabels, setEditInitialSeatLabels] = useState<string[]>([]);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsError, setTermsError] = useState<string | null>(null);
   const [termsSaving, setTermsSaving] = useState(false);
@@ -228,7 +228,7 @@ export default function CartClient() {
     editSeatAbortRef.current?.abort();
     const controller = new AbortController();
     editSeatAbortRef.current = controller;
-    setEditSeatLoading(true);
+    if (!opts?.silent) setEditSeatLoading(true);
     try {
       const res = await fetch(
         `/api/seats/state?packageId=${encodeURIComponent(String(it.packageId))}&date=${encodeURIComponent(String(it.date))}`,
@@ -243,29 +243,17 @@ export default function CartClient() {
         throw new Error('Esta salida no tiene butacas configuradas.');
       }
       if (editSeatSeqRef.current !== nextSeq) return null;
-      setEditSeatData(json);
       const holdId = String(it?.holdId ?? '');
-      const freshSeats = Array.isArray(json?.seats) ? json.seats : [];
-      const freshById = new Map<string, any>();
-      for (const seat of freshSeats) freshById.set(String(seat.seatId), seat);
-      setEditSelectedSeatIds((prev) => {
-        if (!prev.length) return prev;
-        return prev.filter((id) => {
-          const seat = freshById.get(id);
-          if (!seat) return false;
-          const status = String(seat.status ?? '');
-          if (status === 'available') return true;
-          if (status === 'held' && holdId && String(seat.holdId ?? '') === holdId) return true;
-          return false;
-        });
-      });
+      const freshSeats = cartSeatOptions(json.seats, holdId);
+      setEditSeatData({ ...json, seats: freshSeats });
+      const original = Array.isArray(it.selectedSeats) ? it.selectedSeats : [];
+      setEditSelectedSeatIds(prev => cartSeatSelection(freshSeats, original, opts?.silent ? prev : undefined));
       return json;
     } catch (e) {
       if (controller.signal.aborted) return null;
       if (!opts?.silent) {
         setError(e instanceof Error ? e.message : 'No se pudo cargar el mapa de butacas.');
       }
-      setEditSeatData(null);
       return null;
     } finally {
       if (editSeatSeqRef.current === nextSeq) setEditSeatLoading(false);
@@ -277,30 +265,9 @@ export default function CartClient() {
     setEditItem(it);
     setEditSeatData(null);
     setEditSelectedSeatIds([]);
-    setEditInitialSeatLabels(Array.isArray(it?.selectedSeats) ? it.selectedSeats.map((s: any) => String(s)) : []);
     setEditOpen(true);
     void loadEditSeatState(it);
   };
-
-  useEffect(() => {
-    if (!editOpen) return;
-    if (!editSeatData?.template || !Array.isArray(editSeatData?.template?.seats)) return;
-    if (!editItem) return;
-    const labelToId = new Map<string, string>();
-    for (const s of editSeatData.template.seats) {
-      if (s?.label && s?.seatId) labelToId.set(String(s.label), String(s.seatId));
-    }
-    
-    // Al cargar, intentar matchear la etiqueta original (ignorando el sufijo de Fila/Col)
-    const nextIds = editInitialSeatLabels.map((l) => {
-      const raw = String(l).trim();
-      const match = raw.match(/^([^(]+)\s\(/);
-      const cleanLabel = match ? match[1].trim() : raw;
-      return labelToId.get(cleanLabel) || '';
-    }).filter(Boolean);
-    
-    setEditSelectedSeatIds(nextIds);
-  }, [editOpen, editSeatData, editItem, editInitialSeatLabels]);
 
   useEffect(() => {
     if (!editOpen) return;
@@ -348,7 +315,6 @@ export default function CartClient() {
       setEditTargetPeople(null);
       setEditSeatData(null);
       setEditSelectedSeatIds([]);
-      setEditInitialSeatLabels([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudieron actualizar las butacas.');
     } finally {
@@ -1192,72 +1158,19 @@ export default function CartClient() {
       <Dialog
         open={editOpen}
         onOpenChange={(open) => {
+          if (editSaving) return;
           setEditOpen(open);
           if (!open) {
             setEditItem(null);
             setEditTargetPeople(null);
             setEditSeatData(null);
             setEditSelectedSeatIds([]);
-            setEditInitialSeatLabels([]);
           }
         }}
       >
-        <DialogContent className="w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl md:w-full md:max-w-5xl">
-          <div className="flex max-h-[85vh] flex-col">
-            <div className="border-b border-gray-200 px-6 py-4">
-              <DialogHeader className="gap-1">
-                <DialogTitle>Modificar butacas</DialogTitle>
-                <div className="text-sm text-gray-500">
-                  Elegidas: <span className="font-semibold text-gray-900">{editSelectedSeatIds.length}</span> /{' '}
-                  {editTargetPeople ?? Number(editItem?.people ?? 0)}
-                </div>
-              </DialogHeader>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-5">
-              {editSeatLoading ? (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2 text-sm text-gray-600">
-                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" />
-                    Cargando mapa…
-                  </div>
-                  <div className="animate-pulse space-y-3">
-                    <div className="h-4 w-40 rounded bg-gray-200" />
-                    <div className="h-[320px] w-full rounded-3xl bg-gray-100" />
-                    <div className="h-4 w-56 rounded bg-gray-200" />
-                  </div>
-                </div>
-              ) : editSeatData?.enabled ? (
-                <SeatMap
-                  template={editSeatData.template}
-                  seats={editSeatData.seats}
-                  selectedSeatIds={editSelectedSeatIds}
-                  maxSelectable={editTargetPeople ?? Number(editItem?.people ?? 0)}
-                  onChangeSelected={setEditSelectedSeatIds}
-                />
-              ) : (
-                <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">
-                  No hay mapa de butacas disponible.
-                </div>
-              )}
-            </div>
-
-            <div className="border-t border-gray-200 bg-white px-6 py-4">
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <Button type="button" variant="outline" onClick={() => setEditOpen(false)} disabled={editSaving}>
-                  Cancelar
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => void saveEditSeats()}
-                  disabled={editSaving || editSelectedSeatIds.length !== (editTargetPeople ?? Number(editItem?.people ?? 0))}
-                >
-                  {editSaving ? 'Guardando...' : 'Guardar'}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </DialogContent>
+        <SeatDialogContent title="Modificar butacas" data={editSeatData?.enabled ? editSeatData : null}
+          loading={editSeatLoading} selected={editSelectedSeatIds} limit={editTargetPeople ?? Number(editItem?.people ?? 0)}
+          currency={currency} onChange={setEditSelectedSeatIds} onSave={saveEditSeats} saving={editSaving} />
       </Dialog>
       {items.length > 0 && <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 pt-3 shadow-[0_-12px_36px_rgba(15,45,60,0.12)] backdrop-blur-xl lg:hidden" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.75rem)' }}>
         <div className="mx-auto max-w-2xl">

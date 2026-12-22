@@ -17,7 +17,7 @@ import {
   getRoomTypeOptionLabel,
 } from '@/lib/reservas/room-types';
 import AdminLayout from '@/components/admin/AdminLayout';
-import SeatMap from '@/components/seats/SeatMap';
+import SeatDialogContent from '@/components/seats/SeatDialogContent';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -378,7 +378,6 @@ export default function ReservaDetailPage() {
   const [seatData, setSeatData] = useState<{ template: SeatLayoutTemplate; seats: DepartureSeat[] } | null>(null);
   const [seatLoading, setSeatLoading] = useState(false);
   const [seatDialogOpen, setSeatDialogOpen] = useState(false);
-  const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!reserva) return;
@@ -502,17 +501,18 @@ export default function ReservaDetailPage() {
       const json = await res.json();
       if (!json?.enabled) {
         setSeatData(null);
-        setSelectedSeatIds([]);
         return;
       }
-      setSeatData({ template: json.template, seats: json.seats });
+      setSeatData({ template: json.template, seats: json.seats.map((s: DepartureSeat) =>
+        showEditSection && s.reservationId === reserva.id && (s.status === 'reserved' || s.status === 'paid')
+          ? { ...s, status: 'available' } : s) });
     } catch (err) {
       console.error('fetchSeatMap error:', err);
       setSeatData(null);
     } finally {
       setSeatLoading(false);
     }
-  }, [reserva, user]);
+  }, [reserva, user, showEditSection]);
 
   useEffect(() => {
     if (seatDialogOpen || showEditSection) {
@@ -532,10 +532,10 @@ export default function ReservaDetailPage() {
     return map;
   }, [seatData?.seats]);
 
-  const selectedSeatLabels = useMemo(
-    () => selectedSeatIds.map((id) => seatLabelById.get(id) || id).filter(Boolean),
-    [selectedSeatIds, seatLabelById]
-  );
+  const selectedSeatIds = useMemo(() => {
+    const labels = showEditSection ? editForm.selectedSeats : reserva?.selectedSeats ?? [];
+    return labels.map(label => seatIdByLabel.get(label.split(' (')[0].trim().toLowerCase()) ?? '').filter(Boolean);
+  }, [seatIdByLabel, editForm.selectedSeats, reserva?.selectedSeats, showEditSection]);
 
   const seatCategoryExtraSelections = useMemo<ReservationExtraSelection[]>(() => {
     if (!seatData?.template || !seatData.seats.length) return [];
@@ -552,7 +552,7 @@ export default function ReservaDetailPage() {
     for (const [code, quantity] of counts.entries()) {
       if (code === 'standard') continue;
       const def = pricing[code];
-      const amount = Math.max(0, Number(def?.amount ?? def?.price ?? 0) || 0);
+      const amount = Math.round(Math.max(0, Number(def?.amount ?? def?.price ?? 0) || 0) * 100);
       result.push({
         code: code as any,
         label: getSeatCategoryLabel(code as any) || code,
@@ -577,33 +577,9 @@ export default function ReservaDetailPage() {
   );
 
   useEffect(() => {
-    if (seatData?.seats?.length && selectedSeatIds.length === 0 && editForm.selectedSeats.length > 0) {
-      const nextIds: string[] = [];
-      for (const label of editForm.selectedSeats) {
-        const id = seatIdByLabel.get(String(label).toLowerCase());
-        if (id) nextIds.push(id);
-      }
-      if (nextIds.length) {
-        setSelectedSeatIds(nextIds);
-      }
-    }
-  }, [seatData?.seats, seatIdByLabel, editForm.selectedSeats, selectedSeatIds.length]);
-
-  useEffect(() => {
-    setEditForm((prev) => {
-      const labelsChanged =
-        prev.selectedSeats.length !== selectedSeatLabels.length ||
-        prev.selectedSeats.some((s, i) => s !== selectedSeatLabels[i]);
-      const nextSeatType = autoSeatTypeLabel || prev.seatType;
-      const seatTypeChanged = nextSeatType && nextSeatType !== prev.seatType;
-      if (!labelsChanged && !seatTypeChanged) return prev;
-      return {
-        ...prev,
-        selectedSeats: labelsChanged ? [...selectedSeatLabels] : prev.selectedSeats,
-        seatType: seatTypeChanged ? nextSeatType : prev.seatType,
-      };
-    });
-  }, [selectedSeatLabels, autoSeatTypeLabel]);
+    if (!showEditSection || !autoSeatTypeLabel) return;
+    setEditForm(prev => prev.seatType === autoSeatTypeLabel ? prev : { ...prev, seatType: autoSeatTypeLabel });
+  }, [autoSeatTypeLabel, showEditSection]);
 
   const isFullDayDeparture = useMemo(() => {
     if (!reserva) return false;
@@ -1779,7 +1755,6 @@ export default function ReservaDetailPage() {
                                 }
                               }
                             setPassengerDetailsForm(initialDetails);
-                            setSelectedSeatIds([]);
                             setEditForm({
                               customerFirstName: String(reserva.customerFirstName ?? '').trim(),
                               customerLastName: String(reserva.customerLastName ?? '').trim(),
@@ -1977,7 +1952,6 @@ export default function ReservaDetailPage() {
                                 disabled={seatLoading}
                                 className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
                                 onClick={() => {
-                                  setSelectedSeatIds([]);
                                   setEditForm((f) => ({ ...f, selectedSeats: [] }));
                                 }}
                               >
@@ -2016,10 +1990,6 @@ export default function ReservaDetailPage() {
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const idToRemove = seatIdByLabel.get(String(seat).toLowerCase());
-                                        if (idToRemove) {
-                                          setSelectedSeatIds((prev) => prev.filter((i) => i !== idToRemove));
-                                        }
                                         setEditForm((f) => ({
                                           ...f,
                                           selectedSeats: f.selectedSeats.filter((s) => s !== seat),
@@ -3026,121 +2996,13 @@ export default function ReservaDetailPage() {
             <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="outline" onClick={() => setPaymentPendingDeletion(null)} disabled={deletingPayment}>Cancelar</Button><Button type="button" variant="destructive" onClick={handleDeletePaymentEvent} disabled={deletingPayment}>{deletingPayment ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Eliminar'}</Button></div>
           </DialogContent>
         </Dialog>
-        {/* Modal Mapa de Butacas — embebido, igual que creación manual */}
         <Dialog open={seatDialogOpen} onOpenChange={setSeatDialogOpen}>
-          <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle className="flex items-center justify-between gap-3 pr-8">
-                <span className="flex items-center gap-2">
-                  <LayoutGrid className="h-5 w-5 text-[#2BB8BF]" />
-                  {showEditSection ? 'Seleccionar butacas' : 'Mapa de butacas'}
-                </span>
-                {seatData && showEditSection ? (
-                  <Badge variant="outline" className="border-[#2BB8BF]/30 bg-[#2BB8BF]/5 text-[#0E7980] text-xs">
-                    Límite {Math.max(1, Number(editForm.peopleTotal) || 1)} pax
-                  </Badge>
-                ) : seatData ? (
-                  <Badge variant="outline" className="border-gray-200 bg-gray-50 text-gray-500 text-xs">
-                    Solo lectura
-                  </Badge>
-                ) : null}
-              </DialogTitle>
-            </DialogHeader>
-
-            {seatLoading && (
-              <div className="flex flex-col items-center justify-center py-16 gap-3">
-                <Loader2 className="h-8 w-8 animate-spin text-[#2BB8BF]" />
-                <p className="text-sm text-gray-500">Cargando mapa de butacas…</p>
-              </div>
-            )}
-
-            {!seatLoading && seatData && (
-              <div className="mt-2">
-                <SeatMap
-                  template={seatData.template}
-                  seats={seatData.seats}
-                  selectedSeatIds={selectedSeatIds}
-                  onChangeSelected={showEditSection ? (next) => setSelectedSeatIds(next) : undefined}
-                  maxSelectable={Math.max(1, Number(editForm.peopleTotal) || 1)}
-                />
-              </div>
-            )}
-
-            {!seatLoading && !seatData && (
-              <div className="rounded-2xl border border-dashed border-gray-200 bg-gray-50/60 py-14 px-6 flex flex-col items-center justify-center text-center gap-2">
-                <LayoutGrid className="h-10 w-10 text-gray-300" />
-                <p className="text-sm font-medium text-gray-700">
-                  Esta salida no tiene mapa de butacas configurado
-                </p>
-                <p className="text-xs text-gray-500 max-w-md">
-                  La fecha o el paquete no tienen habilitada la asignación de butacas por asiento.
-                  Podés asignarlas manualmente desde la configuración de la salida.
-                </p>
-              </div>
-            )}
-
-            {showEditSection && seatData && (
-              <div className="mt-5 pt-4 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs text-gray-500">
-                  <Armchair className="h-3.5 w-3.5 text-gray-400" />
-                  <span>
-                    {selectedSeatIds.length} seleccionada{selectedSeatIds.length === 1 ? '' : 's'}
-                    {Number(editForm.peopleTotal) >= 1 &&
-                      selectedSeatIds.length !== Number(editForm.peopleTotal) ? (
-                      <>
-                        {' · '}
-                        <span className={
-                          selectedSeatIds.length < Number(editForm.peopleTotal)
-                            ? 'text-amber-600 font-semibold'
-                            : 'text-rose-600 font-semibold'
-                        }>
-                          {selectedSeatIds.length < Number(editForm.peopleTotal)
-                            ? `Faltan ${Number(editForm.peopleTotal) - selectedSeatIds.length}`
-                            : `${selectedSeatIds.length - Number(editForm.peopleTotal)} de más`}
-                        </span>
-                      </>
-                    ) : selectedSeatIds.length === Number(editForm.peopleTotal) && Number(editForm.peopleTotal) >= 1 ? (
-                      <>
-                        {' · '}
-                        <span className="text-emerald-600 font-semibold">Completo</span>
-                      </>
-                    ) : null}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setSeatDialogOpen(false)}
-                  >
-                    Cerrar
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="success"
-                    onClick={() => setSeatDialogOpen(false)}
-                  >
-                    Confirmar selección
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {!showEditSection && seatData && (
-              <div className="mt-5 pt-4 border-t border-gray-100 flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSeatDialogOpen(false)}
-                >
-                  Cerrar
-                </Button>
-              </div>
-            )}
-          </DialogContent>
+          <SeatDialogContent title={showEditSection ? 'Seleccionar butacas' : 'Mapa de butacas'}
+            data={seatData} loading={seatLoading} selected={selectedSeatIds} currency={reserva.currency}
+            limit={showEditSection ? Number(editForm.peopleTotal) || 1 : reserva.people} onRetry={fetchSeatMap}
+            onChange={showEditSection ? ids => setEditForm(prev => ({
+              ...prev, selectedSeats: ids.map(id => seatLabelById.get(id) ?? id),
+            })) : undefined} />
         </Dialog>
       </AdminLayout>
     </ProtectedRoute>

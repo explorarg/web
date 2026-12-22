@@ -1,447 +1,179 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { Check } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, Bath, Check, CircleGauge, Footprints, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import {
-  SEAT_CATEGORY_CODES,
-  SEAT_CATEGORY_DEFINITIONS,
-  getSeatCategoryLabel,
-  getSeatCategoryPricingFromTemplate,
-  isSeatCategoryCode,
-} from '@/lib/seats/categories';
-import type { DepartureSeat, SeatCategoryCode, SeatLayoutSpecialCell, SeatLayoutTemplate, SeatStatus } from '@/types';
+import { getSeatCategoryPricingFromTemplate, SEAT_CATEGORY_CODES, SEAT_CATEGORY_DEFINITIONS } from '@/lib/seats/categories';
+import type { DepartureSeat, SeatLayoutTemplate, SeatStatus } from '@/types';
 
 type Props = {
   template: SeatLayoutTemplate;
   seats: DepartureSeat[];
   selectedSeatIds?: string[];
   maxSelectable?: number;
-  onChangeSelected?: (next: string[]) => void;
+  onChangeSelected?: (ids: string[]) => void;
   onSeatClick?: (seat: DepartureSeat) => void;
-  compact?: boolean;
-  activeFloor?: number;
-  onActiveFloorChange?: (floor: number) => void;
-  onSeatPreviewChange?: (seat: DepartureSeat | null) => void;
+  currency?: string;
 };
 
-function getRowLetter(index: number) {
-  let current = index;
-  let label = '';
-  do {
-    label = String.fromCharCode(65 + (current % 26)) + label;
-    current = Math.floor(current / 26) - 1;
-  } while (current >= 0);
-  return label;
+export const seatStates = {
+  available: { label: 'Disponible', className: 'border-emerald-300 bg-emerald-50 text-emerald-900' },
+  held: { label: 'En proceso', className: 'border-amber-300 bg-amber-50 text-amber-900' },
+  reserved: { label: 'Reservada', className: 'border-slate-300 bg-slate-200 text-slate-600' },
+  paid: { label: 'Pagada / Ocupada', className: 'border-slate-600 bg-slate-600 text-white' },
+  blocked: { label: 'Bloqueada', className: 'border-rose-300 bg-rose-50 text-rose-800' },
+  disabled: { label: 'No disponible', className: 'border-dashed border-slate-300 bg-slate-50 text-slate-500 line-through' },
+  selected: { label: 'Seleccionada', className: 'border-blue-700 bg-blue-600 text-white' },
+};
+
+const specialCells = {
+  driver: { label: 'Chofer', icon: CircleGauge },
+  wc: { label: 'Baño', icon: Bath },
+  stairs: { label: 'Escalera', icon: Footprints },
+};
+
+function rowLabel(row: number): string {
+  return (row < 26 ? '' : rowLabel(Math.floor(row / 26) - 1)) + String.fromCharCode(65 + row % 26);
 }
 
-function getDisplayColumns(cols: number, aisleCols: number[]) {
-  const sorted = [...aisleCols]
-    .filter((value) => value > 0 && value < cols)
-    .sort((a, b) => a - b);
-
-  const result: Array<{ kind: 'cell'; col: number } | { kind: 'aisle'; key: string }> = [];
-  for (let col = 0; col < cols; col += 1) {
-    result.push({ kind: 'cell', col });
-    if (sorted.includes(col + 1)) {
-      result.push({ kind: 'aisle', key: `aisle-${col}` });
-    }
-  }
-  return result;
-}
-
-function specialCellLabel(cell: SeatLayoutSpecialCell, compact?: boolean) {
-  if (cell.label && cell.label.trim()) return cell.label.trim();
-  if (cell.type === 'driver') return compact ? 'C' : 'Chofer';
-  if (cell.type === 'wc') return compact ? 'B' : 'Baño';
-  if (cell.type === 'stairs') return compact ? 'E' : 'Esc';
-  return '';
-}
-
-function getSeatCategoryDefinition(seat: DepartureSeat) {
-  if (!seat.category || !isSeatCategoryCode(seat.category)) return null;
-  return SEAT_CATEGORY_DEFINITIONS[seat.category];
-}
-
-function seatStatusTone(status: SeatStatus) {
-  if (status === 'held') return 'border-[#A6DDE7] bg-[#F0FDFF] text-[#117C93]';
-  if (status === 'reserved') return 'border-[#F4C77A] bg-[#FFF3DB] text-[#9A6B11]';
-  if (status === 'paid') return 'border-[#2E7D5F] bg-[#1E6B4F] text-white';
-  if (status === 'blocked') return 'border-[#F2C7D3] bg-[#FFF4F7] text-[#C24162]';
-  if (status === 'disabled') return 'border-[#E0E8EF] bg-[#F6FAFD] text-[#7B8EA5] opacity-60';
-  return 'border-[#E0E8EF] bg-[#F6FAFD] text-[#7B8EA5]';
-}
-
-function getSeatClasses(seat: DepartureSeat, selected: boolean) {
-  const categoryDef = getSeatCategoryDefinition(seat);
-
-  if (selected) {
-    if (categoryDef) {
-      return cn(
-        categoryDef.surfaceClass,
-        'ring-2 ring-[#0EA5A4] ring-offset-1 shadow-[0_10px_18px_rgba(14,165,164,0.24)]'
-      );
-    }
-    return 'border-[#0EA5A4] bg-[#0EA5A4] text-white shadow-[0_10px_18px_rgba(14,165,164,0.24)]';
-  }
-
-  if (seat.status === 'available') {
-    if (categoryDef) {
-      return cn(categoryDef.surfaceClass, 'hover:brightness-[0.98]');
-    }
-    return 'border-[#D9E8F7] bg-white text-[#334E71] hover:border-[#0EA5A4] hover:bg-[#F4FEFD]';
-  }
-
-  return cn(seatStatusTone(seat.status), categoryDef && 'opacity-80');
-}
-
-function translateSeatStatus(status: SeatStatus): string {
-  switch (status) {
-    case 'available':
-      return 'Disponible';
-    case 'held':
-      return 'En hold';
-    case 'reserved':
-      return 'Reservada';
-    case 'paid':
-      return 'Pagada / Ocupada';
-    case 'blocked':
-      return 'Bloqueada';
-    case 'disabled':
-      return 'Deshabilitada';
-    default:
-      return String(status);
-  }
-}
-
-function getSeatTitle(seat: DepartureSeat) {
-  const categoryLabel =
-    seat.category && isSeatCategoryCode(seat.category) ? getSeatCategoryLabel(seat.category) : 'Estándar';
-  return `Butaca ${seat.label} · ${categoryLabel} · ${translateSeatStatus(seat.status)}`;
-}
-
-function formatCategoryPrice(amount: number) {
-  if (amount <= 0) return null;
-  return `+ $${amount.toLocaleString('es-AR')}`;
-}
-
-function specialTone(type: SeatLayoutSpecialCell['type']) {
-  if (type === 'driver') return 'border-[#F8D7A5] bg-[#FFF8EC] text-[#CA7A03]';
-  if (type === 'wc') return 'border-[#BFD6FF] bg-[#F4F8FF] text-[#336FF4]';
-  if (type === 'stairs') return 'border-[#D8C9FF] bg-[#F8F5FF] text-[#8155F6]';
-  return 'border-[#D6E1EC] bg-[#F8FBFE] text-[#70839E]';
-}
-
-export default function SeatMap({
-  template,
-  seats,
-  selectedSeatIds,
-  maxSelectable,
-  onChangeSelected,
-  onSeatClick,
-  compact,
-  activeFloor: controlledActiveFloor,
-  onActiveFloorChange,
-  onSeatPreviewChange,
-}: Props) {
-  const selected = selectedSeatIds ?? [];
-  const [internalActiveFloor, setInternalActiveFloor] = useState(0);
-
-  const seatByPos = useMemo(() => {
-    const map = new Map<string, DepartureSeat>();
-    for (const seat of seats) {
-      map.set(`${seat.floor}:${seat.row}:${seat.col}`, seat);
-    }
-    return map;
-  }, [seats]);
-
-  const specialByPos = useMemo(() => {
-    const map = new Map<string, SeatLayoutSpecialCell>();
-    for (const cell of template.specialCells ?? []) {
-      map.set(`${cell.floor}:${cell.row}:${cell.col}`, cell);
-    }
-    return map;
-  }, [template.specialCells]);
-
-  const cols = Math.max(1, Number(template.cols ?? 1));
-  const rows = Math.max(1, Number(template.rows ?? 1));
-  const floors = Math.max(1, Number(template.floors ?? 1));
-  const displayColumns = useMemo(() => getDisplayColumns(cols, template.aisleCols ?? []), [cols, template.aisleCols]);
-  const showRowLabels = template.showRowLabels !== false;
-  const activeFloor = Math.max(0, Math.min(controlledActiveFloor ?? internalActiveFloor, floors - 1));
-
+export default function SeatMap({ template, seats, selectedSeatIds: selected = [], maxSelectable,
+  onChangeSelected, onSeatClick, currency = 'ARS' }: Props) {
+  const [preview, setPreview] = useState<string>();
+  const viewport = useRef<HTMLDivElement>(null);
+  const [scrollable, setScrollable] = useState(false);
   useEffect(() => {
-    if (controlledActiveFloor == null) {
-      setInternalActiveFloor((prev) => Math.max(0, Math.min(prev, floors - 1)));
-    } else if (controlledActiveFloor !== activeFloor) {
-      onActiveFloorChange?.(activeFloor);
-    }
-  }, [activeFloor, controlledActiveFloor, floors, onActiveFloorChange]);
-
-  const setFloor = (floor: number) => {
-    if (controlledActiveFloor == null) {
-      setInternalActiveFloor(floor);
-    }
-    onActiveFloorChange?.(floor);
-  };
-
-  const handleToggle = (seat: DepartureSeat) => {
-    onSeatPreviewChange?.(seat);
-    if (onSeatClick) {
-      onSeatClick(seat);
-      return;
-    }
-    if (!onChangeSelected) return;
-    if (seat.status !== 'available' && !selected.includes(seat.seatId)) return;
-
-    const exists = selected.includes(seat.seatId);
-    const next = exists
-      ? selected.filter((id) => id !== seat.seatId)
-      : [...selected, seat.seatId];
-
-    const limited = typeof maxSelectable === 'number' ? next.slice(0, Math.max(0, maxSelectable)) : next;
-    onChangeSelected(limited);
-  };
-
-  const activeSelectedSeat = useMemo(() => {
-    const activeSeats = seats.filter((seat) => seat.floor === activeFloor && selected.includes(seat.seatId));
-    return activeSeats.at(-1) ?? null;
-  }, [activeFloor, seats, selected]);
-
-  const usedCategories = useMemo(() => {
-    const set = new Set<SeatCategoryCode>();
-    for (const seat of seats) {
-      if (seat.category && isSeatCategoryCode(seat.category)) {
-        set.add(seat.category);
-      }
-    }
-    return SEAT_CATEGORY_CODES.filter((code) => set.has(code));
-  }, [seats]);
-
-  const categoryPricing = useMemo(() => getSeatCategoryPricingFromTemplate(template), [template]);
-
-  useEffect(() => {
-    if (onSeatPreviewChange) {
-      onSeatPreviewChange(activeSelectedSeat);
-    }
-  }, [activeSelectedSeat, onSeatPreviewChange]);
+    const el = viewport.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setScrollable(el.scrollWidth > el.clientWidth));
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  const { floors, cols, rows, aisleCols = [], showRowLabels = true } = template;
+  const positions = useMemo(() => new Map(seats.map(s => [`${s.floor}:${s.row}:${s.col}`, s])), [seats]);
+  const specials = useMemo(() => new Map(template.specialCells?.map(s => [`${s.floor}:${s.row}:${s.col}`, s])), [template]);
+  const prices = getSeatCategoryPricingFromTemplate(template);
+  const categories = SEAT_CATEGORY_CODES.filter(code => seats.some(s => s.category === code));
+  const amount = (s: DepartureSeat) => s.category ? Math.round((prices[s.category]?.amount ?? 0) * 100) : 0;
+  const formatter = new Intl.NumberFormat('es-AR', { style: 'currency', currency: currency || 'ARS', minimumFractionDigits: 0 });
+  const price = (cents: number) => cents ? `+ ${formatter.format(cents / 100)}` : 'Incluida';
+  const chosen = selected.map(id => seats.find(s => s.seatId === id)).filter((s): s is DepartureSeat => !!s);
+  const current = seats.find(s => s.seatId === preview) ?? chosen.at(-1);
+  const full = maxSelectable != null && selected.length >= maxSelectable;
+  const category = (s: DepartureSeat) => s.category ? SEAT_CATEGORY_DEFINITIONS[s.category] : undefined;
+  const state = (s: DepartureSeat) => selected.includes(s.seatId) ? seatStates.selected : seatStates[s.status];
+  const describe = (s: DepartureSeat) =>
+    `Butaca ${s.label} · Piso ${s.floor + 1}, fila ${rowLabel(s.row)} · ${category(s)?.label ?? 'Estándar'} · ${price(amount(s))} · ${state(s).label}`;
+  const columns = Array.from({ length: cols }, (_, i) => i);
+  const tracks = columns.map(i => `${i && aisleCols.includes(i) ? '14px ' : ''}var(--seat)`).join(' ');
+  const legend: (SeatStatus | 'selected')[] = ['available', 'selected', 'held', 'reserved', 'paid', 'blocked', 'disabled'];
 
   return (
-    <div className="space-y-4">
-      {floors > 1 ? (
-        <div className="border-b border-[#E4EEF7]">
-          <div className="flex flex-wrap gap-6">
-            {Array.from({ length: floors }, (_, floor) => (
-              <button
-                key={`seatmap-floor-${floor}`}
-                type="button"
-                onClick={() => setFloor(floor)}
-                className={cn(
-                  'border-b-2 px-1 pb-3 text-[13px] font-black transition-colors',
-                  activeFloor === floor
-                    ? 'border-[#08A7C7] text-[#118CA7]'
-                    : 'border-transparent text-[#8398B0] hover:text-[#12325D]'
-                )}
-              >
-                Piso {floor + 1}
-              </button>
-            ))}
+    <div className="@container min-w-0 text-slate-800">
+      <div className={cn('grid items-start gap-3', maxSelectable != null && (floors === 1
+        ? '@[34rem]:grid-cols-[minmax(0,1fr)_14rem]' : floors === 2
+        ? '@[46rem]:grid-cols-[minmax(0,1fr)_14rem]' : '@[61rem]:grid-cols-[minmax(0,1fr)_14rem]'))}>
+        <div className="min-w-0 space-y-3">
+          <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs">
+            {legend.filter(key => key === 'selected' || seats.some(s => s.status === key)).map(key =>
+              <span key={key} className="flex items-center gap-1">
+                <span className={cn('size-3 rounded border', seatStates[key].className)} />{seatStates[key].label}
+              </span>)}
           </div>
-        </div>
-      ) : null}
-
-      <div className="rounded-[26px] border border-[#DCEAF8] bg-[linear-gradient(180deg,#FCFEFF_0%,#F4FAFF_100%)] p-4 sm:p-5">
-        <div className="text-center text-[11px] font-semibold uppercase tracking-[0.16em] text-[#7C95AE]">
-          Frente
-        </div>
-        <div className="mt-2 flex justify-center">
-          <svg width={compact ? '220' : '280'} height="22" viewBox="0 0 280 22" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M10 18C60 6 220 6 270 18" stroke="#BFD8EE" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        </div>
-
-        <div className="mt-4 overflow-x-auto pb-1">
-          <div className="mx-auto flex w-fit items-start gap-3">
-            {showRowLabels ? (
-              <div className={cn(compact ? 'pt-[70px]' : 'pt-[84px]')}>
-                <div className={cn(compact ? 'space-y-1.5' : 'space-y-2')}>
-                  {Array.from({ length: rows }, (_, row) => (
-                    <div
-                      key={`row-label-${activeFloor}-${row}`}
-                      className={cn(
-                        'flex items-center justify-center text-center font-black text-[#1A93B7]',
-                        compact ? 'h-8 w-5 text-[10px]' : 'h-10 w-6 text-[11px]'
-                      )}
-                    >
-                      {getRowLetter(row)}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="relative rounded-[30px] border border-[#D5E3F0] bg-white p-[10px] shadow-[0_14px_30px_rgba(18,89,150,0.08)]">
-              <div className="absolute inset-x-4 top-3 h-10 rounded-full bg-[linear-gradient(180deg,rgba(168,182,198,0.55)_0%,rgba(255,255,255,0.12)_100%)]" />
-              <div className="relative rounded-[24px] border border-[#DCE8F4] bg-[linear-gradient(180deg,#FFFFFF_0%,#F7FBFF_100%)] px-3 pb-3 pt-4">
-                <div className="mx-auto mb-4 h-8 w-[76%] rounded-full border border-[#C8D6E4] bg-[linear-gradient(180deg,#E5EAF0_0%,#FAFCFE_100%)]" />
-
-                <div className={cn(compact ? 'space-y-1.5' : 'space-y-2')}>
-                  {Array.from({ length: rows }, (_, row) => (
-                    <div
-                      key={`floor-${activeFloor}-row-${row}`}
-                      className={cn('grid items-center', compact ? 'gap-1.5' : 'gap-2')}
-                      style={{
-                        gridTemplateColumns: displayColumns
-                          .map((item) => (item.kind === 'aisle' ? (compact ? '10px' : '14px') : compact ? '32px' : '40px'))
-                          .join(' '),
-                      }}
-                    >
-                      {displayColumns.map((item) => {
-                        if (item.kind === 'aisle') {
-                          return (
-                            <div key={item.key} className="flex justify-center">
-                              <div className={cn('rounded-full bg-[#E0EAF4]', compact ? 'h-8 w-[6px]' : 'h-10 w-[8px]')} />
-                            </div>
-                          );
-                        }
-
-                        const key = `${activeFloor}:${row}:${item.col}`;
-                        const special = specialByPos.get(key);
-                        if (special) {
-                          return (
-                            <div
-                              key={key}
-                              className={cn(
-                                'flex items-center justify-center rounded-xl border text-center font-black tracking-[-0.02em]',
-                                compact ? 'h-8 w-8 text-[9px]' : 'h-10 w-10 text-[10px]',
-                                specialTone(special.type)
-                              )}
-                              title={specialCellLabel(special)}
-                            >
-                              {specialCellLabel(special, compact)}
-                            </div>
-                          );
-                        }
-
-                        const seat = seatByPos.get(key);
-                        if (!seat) {
-                          return (
-                            <div
-                              key={key}
-                              className={cn(compact ? 'h-8 w-8' : 'h-10 w-10')}
-                            />
-                          );
-                        }
-
-                        const isSelected = selected.includes(seat.seatId);
-                        const disabled = !onSeatClick && !onChangeSelected;
-                        const categoryDef = getSeatCategoryDefinition(seat);
-
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => handleToggle(seat)}
-                            disabled={disabled}
-                            className={cn(
-                              'relative flex items-center justify-center rounded-xl border font-black tracking-[-0.02em] transition-all duration-200 will-change-transform',
-                              compact ? 'h-8 w-8 text-[10px]' : 'h-10 w-10 text-[11px]',
-                              getSeatClasses(seat, isSelected),
-                              disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:-translate-y-0.5 hover:scale-[1.03] active:translate-y-0 active:scale-[0.98]'
-                            )}
-                            title={getSeatTitle(seat)}
-                            aria-label={getSeatTitle(seat)}
-                          >
-                            {categoryDef ? (
-                              <span
-                                className={cn(
-                                  'absolute left-0.5 top-0.5 rounded-full bg-white/80 font-black leading-none text-current shadow-[0_1px_4px_rgba(15,66,116,0.12)]',
-                                  compact ? 'px-0.5 py-px text-[6px] tracking-[0.06em]' : 'px-1 py-0.5 text-[7px] tracking-[0.08em]'
+          {scrollable && <p className="flex items-center justify-center gap-2 text-xs text-slate-600">
+            <ArrowLeftRight size={15} /> Deslizá para ver {floors > 1 ? `los ${floors} pisos` : 'todas las butacas'}
+          </p>}
+          <div className="sticky top-0 z-10 flex min-h-10 items-center justify-center rounded-xl bg-[#12325D] px-3 py-2 text-center text-xs font-medium text-white" aria-live="polite">
+            {current ? describe(current) : 'Tocá una butaca o pasá el cursor para consultar su ubicación y precio.'}
+          </div>
+          <div ref={viewport} role="region" aria-label="Pisos del micro" tabIndex={0} className="overflow-x-auto overscroll-x-contain pb-2">
+            <div className="mx-auto flex w-max gap-2 px-1 [--seat:36px] @min-[64rem]:gap-3 @min-[64rem]:[--seat:40px]">
+              {Array.from({ length: floors }, (_, floor) => {
+                const available = seats.filter(s => s.floor === floor && s.status === 'available' && !selected.includes(s.seatId)).length;
+                return (
+                  <section key={floor} aria-label={`Piso ${floor + 1}`} className="min-w-44 rounded-[24px] border border-slate-200 bg-white px-2.5 py-3 shadow-sm">
+                    <header className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#12325D]">Piso {floor + 1}</h3>
+                      <span className="rounded-full bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800">{available} libres</span>
+                    </header>
+                    <div className="mx-auto my-2 w-4/5 rounded-t-[50%] border-t-4 border-sky-100 pt-1 text-center text-[10px] font-bold uppercase tracking-widest text-slate-500">Frente</div>
+                    <div className="mx-auto grid w-fit items-center gap-1.5" style={{ gridTemplateColumns: `${showRowLabels ? '16px ' : ''}${tracks}` }}>
+                      {Array.from({ length: rows }, (_, row) => (
+                        <div key={row} className="contents">
+                          {showRowLabels && <span className="text-center text-[11px] font-semibold text-slate-500">{rowLabel(row)}</span>}
+                          {columns.map(col => {
+                            const key = `${floor}:${row}:${col}`;
+                            const s = positions.get(key);
+                            const cell = specials.get(key);
+                            const special = cell && cell.type !== 'empty' && specialCells[cell.type];
+                            const active = s && selected.includes(s.seatId);
+                            const allowed = s && (onSeatClick || (onChangeSelected && (active || (s.status === 'available' && !full))));
+                            return (
+                              <div key={key} className="contents">
+                                {col > 0 && aisleCols.includes(col) && <span className="mx-auto h-full border-l border-dashed border-slate-200" />}
+                                {cell && special ? (
+                                  <div title={cell.label || special?.label} className="flex size-[var(--seat)] flex-col items-center justify-center rounded-lg bg-slate-100 text-[9px] text-slate-600">
+                                    {special && <special.icon size={15} />}
+                                    <span className="max-w-full truncate">{cell.label || special?.label}</span>
+                                  </div>
+                                ) : cell || !s ? <span className="size-[var(--seat)]" /> : (
+                                  <button type="button" aria-label={describe(s)} title={describe(s)} aria-pressed={active} aria-disabled={!allowed}
+                                    onFocus={() => setPreview(s.seatId)} onMouseEnter={() => setPreview(s.seatId)}
+                                    onClick={() => {
+                                      setPreview(s.seatId);
+                                      if (!allowed) return;
+                                      if (onSeatClick) return onSeatClick(s);
+                                      onChangeSelected?.(active ? selected.filter(id => id !== s.seatId) : [...selected, s.seatId]);
+                                    }}
+                                    className={cn('relative flex size-[var(--seat)] items-center justify-center rounded-t-xl rounded-b-lg border border-b-[3px] text-xs font-bold transition focus-visible:ring-2 focus-visible:ring-sky-500',
+                                      state(s).className, allowed ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md' : 'cursor-help')}>
+                                    {s.label}
+                                    {category(s) && <span className={cn('absolute bottom-0.5 h-1 w-5 rounded-full ring-1 ring-white', category(s)?.activeAccent)} />}
+                                    {active && <Check className="absolute -right-1 -top-1 size-3.5 rounded-full bg-white text-blue-700 shadow" strokeWidth={3} />}
+                                  </button>
                                 )}
-                              >
-                                {categoryDef.shortLabel}
-                              </span>
-                            ) : null}
-                            <span>{seat.label}</span>
-                            {isSelected ? (
-                              <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-white shadow-[0_4px_10px_rgba(8,46,86,0.16)]">
-                                <Check className="h-3 w-3 text-[#0EA5A4]" />
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </div>
+                  </section>
+                );
+              })}
             </div>
           </div>
-        </div>
-
-        {usedCategories.length > 0 ? (
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
-            {usedCategories.map((code) => {
-              const def = SEAT_CATEGORY_DEFINITIONS[code];
-              const price = categoryPricing[code]?.amount ?? 0;
-              const priceLabel = formatCategoryPrice(price);
-              return (
-                <div key={code} className="flex items-center gap-1.5 text-[12px] text-[#5E7898]">
-                  <span
-                    className={cn(
-                      'flex h-5 w-5 items-center justify-center rounded-md border text-[7px] font-black tracking-[0.06em]',
-                      def.surfaceClass
-                    )}
-                  >
-                    {def.shortLabel}
-                  </span>
-                  <span className="font-medium text-[#334E71]">{def.label}</span>
-                  {priceLabel ? <span className="text-[#8FA3BA]">{priceLabel}</span> : null}
-                </div>
-              );
-            })}
+          <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs">
+            {categories.map(code => <span key={code} className="flex items-center gap-1.5">
+              <span className={cn('h-1.5 w-4 rounded-full', SEAT_CATEGORY_DEFINITIONS[code].activeAccent)} />
+              {SEAT_CATEGORY_DEFINITIONS[code].label} · {price(Math.round((prices[code]?.amount ?? 0) * 100))}
+            </span>)}
           </div>
-        ) : null}
-
-        {/* <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#E4EEF7] pt-3">
-          <LegendItem label="Disponible" className="border-[#D9E8F7] bg-[#F6FAFD] text-[#7B8EA5]" />
-          <LegendItem label="Tu selección" className="border-[#0EA5A4] bg-[#0EA5A4] text-white" ring />
-          <LegendItem label="En proceso" className="border-[#F2D089] bg-[#FFF8EA] text-[#B7791F]" />
-          <LegendItem label="Reservada" className="border-[#F4C77A] bg-[#FFF3DB] text-[#9A6B11]" />
-          <LegendItem label="Pagada" className="border-[#2E7D5F] bg-[#1E6B4F] text-white" />
-          <LegendItem label="Bloqueada" className="border-[#F2C7D3] bg-[#FFF4F7] text-[#C24162]" />
-          <LegendItem label="No disponible" className="border-[#E0E8EF] bg-[#F6FAFD] text-[#7B8EA5]" />
-        </div> */}
-      </div>
-
-      {typeof maxSelectable === 'number' ? (
-        <div className="text-right text-[13px] text-[#607B9C]">
-          Seleccionadas <span className="font-semibold text-[#12325D]">{selected.length}</span> de {maxSelectable}
         </div>
-      ) : null}
-    </div>
-  );
-}
-
-function LegendItem({
-  label,
-  className,
-  ring,
-}: {
-  label: string;
-  className: string;
-  ring?: boolean;
-}) {
-  return (
-    <div className="flex items-center gap-1.5 text-[12px] text-[#5E7898]">
-      <span
-        className={cn(
-          'h-3.5 w-3.5 rounded border shadow-[inset_0_0_0_1px_rgba(255,255,255,0.45)]',
-          className,
-          ring && 'ring-2 ring-[#0EA5A4] ring-offset-1'
+        {maxSelectable != null && (
+          <aside className="rounded-2xl border border-slate-200 bg-white p-3 text-xs shadow-sm @[46rem]:sticky @[46rem]:top-0">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#12325D]">{onChangeSelected ? 'Tu selección' : 'Butacas asignadas'}</h3>
+              {onChangeSelected && selected.length > 0 && <button type="button" className="p-1 font-semibold text-teal-800 underline" onClick={() => onChangeSelected([])}>Limpiar</button>}
+            </div>
+            <p className="mt-1 text-slate-600">{selected.length} de {maxSelectable} · {selected.length > maxSelectable
+              ? `Sobran: ${selected.length - maxSelectable}` : full ? 'Selección completa' : `Pendientes: ${maxSelectable - selected.length}`}</p>
+            <div className="my-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${100 * selected.length / Math.max(1, maxSelectable)}%` }} />
+            </div>
+            <ul className="max-h-[36dvh] divide-y divide-slate-100 overflow-auto">
+              {chosen.map(s => <li key={s.seatId} className="flex items-center justify-between gap-1 py-2">
+                <div><strong>Butaca {s.label} · Piso {s.floor + 1}</strong>
+                  <p className="mt-1 text-slate-600">{category(s)?.label ?? 'Estándar'} · {price(amount(s))}</p>
+                </div>
+                {onChangeSelected && <button type="button" className="rounded-full p-2 hover:bg-rose-50 hover:text-rose-700" aria-label={`Quitar butaca ${s.label} del piso ${s.floor + 1}`}
+                  onClick={() => onChangeSelected(selected.filter(id => id !== s.seatId))}><X size={15} /></button>}
+              </li>)}
+            </ul>
+            <p className="mt-2 flex flex-wrap justify-between gap-1 border-t pt-3 font-bold text-teal-800">Adicional <span>{formatter.format(chosen.reduce((sum, s) => sum + amount(s), 0) / 100)}</span></p>
+          </aside>
         )}
-      />
-      <span>{label}</span>
+      </div>
     </div>
   );
 }

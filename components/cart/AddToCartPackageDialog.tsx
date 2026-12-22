@@ -18,7 +18,6 @@ import {
   resolveDepartureConfig,
   resolveReservationExtraSelections,
 } from '@/lib/packages/resolve-departure';
-import { getSeatCategoryLabel, getSeatCategoryPricingFromTemplate, isSeatCategoryCode } from '@/lib/seats/categories';
 import { getSeatCategoryExtraSummaries, getSeatCategoryTotalAmount, getSeatTypeLabel } from '@/lib/reservas/seat-category-extras';
 import SinglePassengerSurchargeBreakdown from '@/components/pricing/SinglePassengerSurchargeBreakdown';
 import { cn } from '@/lib/utils';
@@ -70,8 +69,6 @@ export default function AddToCartPackageDialog({
   const [seatData, setSeatData] = useState<SeatStateResponse | null>(null);
   const [seatLoading, setSeatLoading] = useState(false);
   const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
-  const [seatActiveFloor, setSeatActiveFloor] = useState(0);
-  const [activeSeatPreview, setActiveSeatPreview] = useState<DepartureSeat | null>(null);
   const seatCacheRef = useRef<Map<string, SeatStateResponse>>(new Map());
   const seatPendingRef = useRef<Map<string, Promise<SeatStateResponse>>>(new Map());
   const seatAbortRef = useRef<AbortController | null>(null);
@@ -87,7 +84,7 @@ export default function AddToCartPackageDialog({
       });
     }
     return map;
-  }, [paquete]);
+  }, [paquete, date]);
 
   const pickupPoints: string[] = useMemo((): string[] => {
     return resolveDepartureConfig(paquete, date).pickupPointsConfig.map((p) => String(p?.label ?? '').trim()).filter(Boolean);
@@ -206,20 +203,6 @@ export default function AddToCartPackageDialog({
     return selectedSeatIds.map((id) => seatById.get(id)).filter(Boolean) as DepartureSeat[];
   }, [seatById, selectedSeatIds]);
 
-  const effectiveSeatPreview = useMemo(() => {
-    if (activeSeatPreview && seatById.has(activeSeatPreview.seatId)) return seatById.get(activeSeatPreview.seatId) ?? null;
-    const selectedOnActiveFloor = selectedSeatDetails.filter((seat) => seat.floor === seatActiveFloor);
-    if (selectedOnActiveFloor.length > 0) return selectedOnActiveFloor[selectedOnActiveFloor.length - 1];
-    return selectedSeatDetails[0] ?? null;
-  }, [activeSeatPreview, seatActiveFloor, seatById, selectedSeatDetails]);
-  const activeSeatCategoryPrice = useMemo(() => {
-    const category = effectiveSeatPreview?.category;
-    if (!category || !isSeatCategoryCode(category)) return 0;
-    return Math.max(
-      0,
-      Number(getSeatCategoryPricingFromTemplate(seatData && (seatData as any).enabled ? (seatData as any).template : null)?.[category]?.amount || 0)
-    );
-  }, [effectiveSeatPreview?.category, seatData]);
 
   const canSubmit = useMemo(() => {
     if (peopleTotal < 1) return false;
@@ -289,14 +272,12 @@ export default function AddToCartPackageDialog({
       setSeatLoading(true);
     }
     try {
-      const cached = seatCacheRef.current.get(d);
-      if (cached) setSeatData(cached);
+      if (!opts?.silent) setSeatData(seatCacheRef.current.get(d) ?? null);
       const json = await fetchSeatState(d, { force: Boolean(opts?.force), signal: controller.signal });
       if (seatSeqRef.current !== nextSeq) return;
       setSeatData(json);
       if (json && (json as any).enabled === false) {
         setSelectedSeatIds([]);
-        setActiveSeatPreview(null);
         return;
       }
       const enabled = json && (json as any).enabled === true;
@@ -331,7 +312,6 @@ export default function AddToCartPackageDialog({
     if (!requiresSeats) {
       setSeatData(null);
       setSelectedSeatIds([]);
-      setActiveSeatPreview(null);
       return;
     }
     void loadSeatState(date, { force: true });
@@ -346,17 +326,6 @@ export default function AddToCartPackageDialog({
     return () => window.clearInterval(id);
   }, [open, requiresSeats, date]);
 
-  useEffect(() => {
-    const enabled = seatData && (seatData as any).enabled;
-    if (!enabled) {
-      setSeatActiveFloor(0);
-      setActiveSeatPreview(null);
-      return;
-    }
-    const floors = Math.max(1, Number((seatData as any).template?.floors ?? 1));
-    setSeatActiveFloor((prev) => Math.max(0, Math.min(prev, floors - 1)));
-    setActiveSeatPreview((prev) => (prev && seatById.has(prev.seatId) ? (seatById.get(prev.seatId) ?? null) : null));
-  }, [seatById, seatData]);
 
   useEffect(() => {
     if (!open || !requiresSeats) return;
@@ -443,7 +412,8 @@ export default function AddToCartPackageDialog({
         }}
       >
         <DialogContent
-          className="!flex !h-[calc(100dvh-0.75rem)] !max-h-[calc(100dvh-0.75rem)] !flex-col !gap-0 !w-[calc(100vw-0.75rem)] sm:!h-[min(90dvh,54rem)] sm:!max-h-[calc(100dvh-2rem)] sm:!w-[calc(100vw-2rem)] !max-w-none sm:!max-w-[72rem] bg-[#FCFEFF] p-0 overflow-hidden rounded-[20px] sm:rounded-[26px] border border-[#DCEBF7] shadow-[0_24px_80px_rgba(8,46,86,0.18)]"
+          className={cn('flex h-[calc(100dvh-0.75rem)] max-h-[calc(100dvh-0.75rem)] w-[calc(100vw-0.75rem)] max-w-none flex-col gap-0 overflow-hidden rounded-3xl border-[#DCEBF7] bg-[#FCFEFF] p-0 sm:h-[94dvh] sm:w-[calc(100vw-2rem)]',
+            seatData?.enabled && seatData.template.floors > 1 ? 'sm:max-w-[92rem]' : 'sm:max-w-[72rem]')}
           showCloseButton={false}
         >
           <div className="shrink-0 border-b border-[#E4EEF7] bg-white px-3.5 py-2.5 pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-6 sm:py-3.5">
@@ -487,7 +457,7 @@ export default function AddToCartPackageDialog({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 sm:px-5 sm:py-4 xl:px-6 bg-[linear-gradient(180deg,#FAFDFF_0%,#F3FAFF_100%)]">
-            <div className="grid min-w-0 items-start gap-3 sm:gap-4 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] xl:gap-5">
+            <div className="grid min-w-0 items-start gap-3 sm:gap-4 lg:grid-cols-[minmax(21rem,34%)_minmax(0,1fr)] xl:gap-5">
               {/* Left Column */}
               <div className="min-w-0 space-y-3 sm:space-y-4">
                 <div className="rounded-2xl border border-[#DCEBF7] bg-white/95 p-3.5 shadow-[0_12px_34px_rgba(18,89,150,0.07)] sm:rounded-3xl sm:p-4 xl:p-5">
@@ -812,7 +782,7 @@ export default function AddToCartPackageDialog({
                 </div>
               </div>
 
-              <div className="space-y-4 lg:sticky lg:top-0">
+              <div className="min-w-0 space-y-4">
                 <div className="min-w-0 rounded-2xl border border-[#DCEBF7] bg-white p-3 shadow-[0_12px_34px_rgba(18,89,150,0.07)] sm:rounded-3xl sm:p-4">
                   <div className="flex items-center justify-between">
                     <div>
@@ -845,20 +815,13 @@ export default function AddToCartPackageDialog({
                             seats={(seatData as any).seats}
                             selectedSeatIds={selectedSeatIds}
                             maxSelectable={Math.max(1, peopleTotal)}
-                            compact={isMobile}
+                            currency={effectiveCurrency}
                             onChangeSelected={setSelectedSeatIds}
-                            activeFloor={seatActiveFloor}
-                            onActiveFloorChange={setSeatActiveFloor}
-                            onSeatPreviewChange={setActiveSeatPreview}
                           />
                           {seatLoading ? <div className="mt-2 text-[11px] sm:text-xs text-[#5E7898]">Actualizando disponibilidad...</div> : null}
                         </>
                       ) : seatLoading ? (
-                        <SeatGridSkeleton
-                          template={(seatData as any)?.template}
-                          seats={(seatData as any)?.seats}
-                          hintPassengers={Math.max(1, peopleTotal)}
-                        />
+                        <div role="status" className="animate-pulse rounded-2xl bg-slate-50 py-16 text-center text-sm text-slate-600">Cargando mapa de butacas…</div>
                       ) : (
                         <div className="text-sm text-gray-600">No hay butacas configuradas.</div>
                       )
@@ -866,36 +829,6 @@ export default function AddToCartPackageDialog({
                       <div className="text-sm text-gray-600">Este paquete no requiere butacas.</div>
                     )}
                   </div>
-
-                  {requiresSeats && seatData && (seatData as any).enabled ? (
-                    <div className="mt-3 rounded-2xl border border-[#DCEBF7] bg-[#F8FBFE] px-3 py-2.5 sm:mt-4 sm:px-4 sm:py-3">
-                      {effectiveSeatPreview ? (
-                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[12px] text-[#5E7898] sm:text-[13px]">
-                          <span className="font-black tracking-[-0.01em] text-[#072852]">
-                            Butaca {effectiveSeatPreview.label}
-                          </span>
-                          <span className="text-[#B7C6D8]">·</span>
-                          <span>
-                            Piso {effectiveSeatPreview.floor + 1}, fila {getSeatRowLabel(effectiveSeatPreview.row)},
-                            columna {effectiveSeatPreview.col + 1}
-                          </span>
-                          <span className="text-[#B7C6D8]">·</span>
-                          <span className="font-semibold text-[#0A7FA0]">
-                            {effectiveSeatPreview.category && isSeatCategoryCode(effectiveSeatPreview.category)
-                              ? getSeatCategoryLabel(effectiveSeatPreview.category)
-                              : 'Estándar'}
-                            {activeSeatCategoryPrice > 0
-                              ? ` · ${formatAmountCents(Math.round(activeSeatCategoryPrice * 100), effectiveCurrency)}`
-                              : ''}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="text-[12px] text-[#5E7898] sm:text-[13px]">
-                          Tocá una butaca para ver su ubicación y precio.
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
                 </div>
 
                 {error ? (
@@ -978,106 +911,4 @@ function getSeatRowLabel(index: number) {
     current = Math.floor(current / 26) - 1;
   } while (current >= 0);
   return label;
-}
-
-function getSeatDisplayColumns(cols: number, aisleCols: number[]) {
-  const sorted = [...aisleCols]
-    .filter((value) => value > 0 && value < cols)
-    .sort((a, b) => a - b);
-
-  const result: Array<{ kind: 'cell'; col: number } | { kind: 'aisle'; key: string }> = [];
-  for (let col = 0; col < cols; col += 1) {
-    result.push({ kind: 'cell', col });
-    if (sorted.includes(col + 1)) {
-      result.push({ kind: 'aisle', key: `aisle-${col}` });
-    }
-  }
-  return result;
-}
-
-function SeatGridSkeleton({
-  template,
-  seats,
-  hintPassengers,
-}: {
-  template?: any;
-  seats?: any[];
-  hintPassengers: number;
-}) {
-  const floors = Math.max(
-    1,
-    Number(template?.floors ?? 0) ||
-    (Array.isArray(seats) && seats.length ? Math.max(...seats.map((seat: any) => Number(seat?.floor ?? 0))) + 1 : 1)
-  );
-  const rows = Math.max(4, Number(template?.rows ?? 0) || Math.min(10, Math.max(4, hintPassengers + 2)));
-  const cols = Math.max(3, Number(template?.cols ?? 0) || Math.min(6, Math.max(3, hintPassengers + 1)));
-  const displayColumns = getSeatDisplayColumns(cols, Array.isArray(template?.aisleCols) ? template.aisleCols : [2]);
-
-  return (
-    <div className="rounded-[26px] border border-[#DCEAF8] bg-[linear-gradient(180deg,#FCFEFF_0%,#F4FAFF_100%)] p-4 sm:p-5 animate-pulse">
-      {floors > 1 ? (
-        <div className="border-b border-[#E4EEF7]">
-          <div className="flex gap-6 pb-3">
-            {Array.from({ length: floors }, (_, floor) => (
-              <div
-                key={`skeleton-floor-tab-${floor}`}
-                className={cn('h-4 rounded-full', floor === 0 ? 'w-16 bg-[#BFE6EE]' : 'w-14 bg-[#E2EDF8]')}
-              />
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      <div className="mt-4 text-center">
-        <div className="mx-auto h-3 w-36 rounded-full bg-[#D9E8F7]" />
-        <div className="mt-2 flex justify-center">
-          <div className="h-[18px] w-[240px] rounded-full bg-[#E8F2FB]" />
-        </div>
-      </div>
-      <div className="mt-4 overflow-x-auto pb-1">
-        <div className="mx-auto flex w-fit items-start gap-3">
-          <div className="pt-[46px]">
-            <div className="space-y-2">
-              {Array.from({ length: rows }, (_, rowIndex) => (
-                <div key={`skeleton-row-label-${rowIndex}`} className="flex h-10 w-6 items-center justify-center">
-                  <div className="h-3 w-4 rounded-full bg-[#E2EDF8]" />
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="relative rounded-[30px] border border-[#D5E3F0] bg-white p-[10px] shadow-[0_14px_30px_rgba(18,89,150,0.08)]">
-            <div className="absolute inset-x-4 top-3 h-10 rounded-full bg-[linear-gradient(180deg,rgba(226,237,248,0.92)_0%,rgba(255,255,255,0.55)_100%)]" />
-            <div className="relative rounded-[24px] border border-[#DCE8F4] bg-[linear-gradient(180deg,#FFFFFF_0%,#F7FBFF_100%)] px-3 pb-3 pt-4">
-              <div className="mx-auto mb-4 h-8 w-[76%] rounded-full border border-[#E1EBF6] bg-[#EDF4FB]" />
-              <div className="space-y-2">
-                {Array.from({ length: rows }, (_, rowIndex) => (
-                  <div
-                    key={`skeleton-layout-row-${rowIndex}`}
-                    className="grid items-center gap-2"
-                    style={{
-                      gridTemplateColumns: displayColumns.map((item) => (item.kind === 'aisle' ? '14px' : '40px')).join(' '),
-                    }}
-                  >
-                    {displayColumns.map((item, idx) =>
-                      item.kind === 'aisle' ? (
-                        <div key={`skeleton-aisle-${rowIndex}-${idx}`} className="flex justify-center">
-                          <div className="h-10 w-[8px] rounded-full bg-[#E0EAF4]" />
-                        </div>
-                      ) : (
-                        <div
-                          key={`skeleton-seat-${rowIndex}-${item.col}`}
-                          className="h-10 w-10 rounded-xl border border-[#E6F0FA] bg-white"
-                        />
-                      )
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
 }
