@@ -5,6 +5,7 @@ import VendorLayout from '@/components/vendor/VendorLayout';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import type { Reservation, ReservationStatus } from '@/components/landing-reserva/types';
+import { passengersWithHolder } from '@/lib/reservas/manual-sale';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -103,6 +104,7 @@ export default function VendorReservasPage() {
   const [reservationStatusFilter, setReservationStatusFilter] = useState<ReservationStatusFilter>('all');
   const [commissionStatusFilter, setCommissionStatusFilter] = useState<CommissionStatusFilter>('all');
   const [selectedReservation, setSelectedReservation] = useState<Reservation | null>(null);
+  const companions = selectedReservation ? passengersWithHolder(selectedReservation).slice(1) : [];
   const [reservationToCancel, setReservationToCancel] = useState<Reservation | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
@@ -505,11 +507,11 @@ export default function VendorReservasPage() {
                   </div>
                 )}
 
-                {selectedReservation.passengerDetails && selectedReservation.passengerDetails.length > 0 && (
+                {companions.length > 0 && (
                   <div className="rounded-2xl border border-gray-100 bg-white p-4">
                     <p className="text-xs uppercase tracking-wide text-gray-500">Pasajeros adicionales</p>
                     <div className="mt-3 grid gap-3 md:grid-cols-2">
-                      {selectedReservation.passengerDetails.map((traveler, index) => (
+                      {companions.map((traveler, index) => (
                         <div key={`${traveler.document}-${index}`} className="rounded-xl border border-gray-100 bg-gray-50 p-3">
                           <p className="text-sm font-medium text-gray-900">
                             {traveler.firstName} {traveler.lastName}

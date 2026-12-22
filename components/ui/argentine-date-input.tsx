@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Calendar } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,7 @@ type ArgentineDateInputProps = {
   value: string;
   onChange: (value: string) => void;
   onBlur?: () => void;
+  invalidateDraft?: boolean;
   id?: string;
   placeholder?: string;
   className?: string;
@@ -25,26 +26,23 @@ export function ArgentineDateInput({
   value,
   onChange,
   onBlur,
+  invalidateDraft = false,
   id,
   placeholder = "18/05/2025",
   className,
   iconClassName,
 }: ArgentineDateInputProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [draft, setDraft] = useState(formatIsoDateToArgentine(value));
-
-  useEffect(() => {
-    setDraft(formatIsoDateToArgentine(value));
-  }, [value]);
+  const [editing, setEditing] = useState<{ source: string; text: string } | null>(null);
+  const draft = editing?.source === value ? editing.text : formatIsoDateToArgentine(value);
 
   const syncDraft = (rawValue: string, caretPosition: number | null | undefined) => {
     const { formattedValue, nextCaretPosition } = applyArgentineDateMask(rawValue, caretPosition);
-    setDraft(formattedValue);
-
     const parsed = parseArgentineDateToIso(formattedValue);
+    setEditing({ source: parsed ?? (invalidateDraft || !formattedValue ? '' : value), text: formattedValue });
     if (parsed !== null) {
       onChange(parsed);
-    } else if (!formattedValue.trim()) {
+    } else if (!formattedValue.trim() || invalidateDraft) {
       onChange("");
     }
 
@@ -102,12 +100,8 @@ export function ArgentineDateInput({
         }}
         onBlur={() => {
           const parsed = parseArgentineDateToIso(draft);
-          if (parsed === null) {
-            setDraft(formatIsoDateToArgentine(value));
-          } else {
-            setDraft(formatIsoDateToArgentine(parsed));
-            onChange(parsed);
-          }
+          if (parsed !== null || !invalidateDraft) setEditing(null);
+          if (parsed !== null) onChange(parsed);
           onBlur?.();
         }}
         placeholder={placeholder}

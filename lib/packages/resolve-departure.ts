@@ -197,7 +197,7 @@ function normalizeSeatLookupValue(value: string): string {
   return (match ? match[1] : raw).trim();
 }
 
-function getSeatCategoryExtraSelections(params: {
+export function getSeatCategoryExtraSelections(params: {
   selectedSeats?: string[] | null;
   seatLayoutTemplate?: Pick<SeatLayoutTemplate, 'seats' | 'categoryPricing' | 'amenities'> | null;
 }): ReservationExtraSelection[] {

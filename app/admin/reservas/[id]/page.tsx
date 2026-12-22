@@ -71,6 +71,7 @@ import {
 import { getReservationOfficialBaseAmount } from '@/lib/reservas/pricing';
 import { getAdministrativeFeeExtraSelection, isSinglePassengerSurchargeExtra } from '@/lib/packages/resolve-departure';
 import { editPrice, ledger } from '@/lib/sales/finance';
+import { passengersWithHolder, checkTravelers } from '@/lib/reservas/manual-sale';
 import SaleFinance from '@/components/admin/SaleFinance';
 import SinglePassengerSurchargeBreakdown from '@/components/pricing/SinglePassengerSurchargeBreakdown';
 
@@ -393,9 +394,7 @@ export default function ReservaDetailPage() {
         ? (reserva as any).seatType.trim()
         : seatTypeFromExtra;
     const targetPeople = Math.max(1, Number(reserva.people) || 1);
-    const rawDetails = Array.isArray((reserva as any).passengerDetails)
-      ? (reserva as any).passengerDetails.filter((p: any) => p && typeof p === 'object')
-      : [];
+    const rawDetails = passengersWithHolder(reserva);
     const initialDetails: PassengerFormItem[] = [];
     for (let i = 0; i < targetPeople; i++) {
       const raw = rawDetails[i];
@@ -439,7 +438,7 @@ export default function ReservaDetailPage() {
       pickupPoint: String((reserva as any).pickupPoint ?? '').trim(),
       pickupPointTime: String((reserva as any).pickupPointTime ?? '').trim(),
     });
-  }, [reserva?.id, reserva?.customerFirstName, reserva?.customerLastName]);
+  }, [reserva]);
 
   useEffect(() => {
     const peopleVal = Number(editForm.peopleTotal);
@@ -452,42 +451,6 @@ export default function ReservaDetailPage() {
       return next;
     });
   }, [editForm.peopleTotal]);
-
-  useEffect(() => {
-    if (passengerDetailsForm.length === 0) return;
-    const first = passengerDetailsForm[0];
-    setEditForm((prev) => {
-      const next: typeof prev = { ...prev };
-      let changed = false;
-      if (first.firstName !== prev.customerFirstName) {
-        next.customerFirstName = first.firstName;
-        changed = true;
-      }
-      if (first.lastName !== prev.customerLastName) {
-        next.customerLastName = first.lastName;
-        changed = true;
-      }
-      if (first.document !== prev.customerDocument) {
-        next.customerDocument = first.document;
-        changed = true;
-      }
-      if (first.birthDate !== prev.customerBirthDate) {
-        next.customerBirthDate = first.birthDate;
-        changed = true;
-      }
-      if (first.phone !== prev.customerPhone) {
-        next.customerPhone = first.phone;
-        changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [
-    passengerDetailsForm[0]?.firstName,
-    passengerDetailsForm[0]?.lastName,
-    passengerDetailsForm[0]?.document,
-    passengerDetailsForm[0]?.birthDate,
-    passengerDetailsForm[0]?.phone,
-  ]);
 
   const updatePassenger = useCallback(
     (index: number, field: keyof PassengerFormItem, value: string) => {
@@ -502,24 +465,20 @@ export default function ReservaDetailPage() {
   );
 
   const addPassenger = useCallback(() => {
+    if (passengerDetailsForm.length >= 50) return;
     setPassengerDetailsForm((prev) => [...prev, emptyPassenger()]);
     setEditForm((prev) => ({
       ...prev,
       peopleTotal: String(Math.max(1, Number(prev.peopleTotal) || 0) + 1),
     }));
-  }, []);
+  }, [passengerDetailsForm.length]);
 
-  const removePassenger = useCallback((index: number) => {
-    setPassengerDetailsForm((prev) => {
-      if (prev.length <= 1) return prev;
-      const next = prev.filter((_, i) => i !== index);
-      setEditForm((p) => ({
-        ...p,
-        peopleTotal: String(Math.max(1, next.length)),
-      }));
-      return next;
-    });
-  }, []);
+  const removePassenger = (index: number) => {
+    if (index < 1 || !window.confirm(`¿Quitar al pasajero ${index + 1}?`)) return;
+    const next = passengerDetailsForm.filter((_, i) => i !== index);
+    setPassengerDetailsForm(next);
+    setEditForm(p => ({ ...p, peopleTotal: String(next.length) }));
+  };
 
   const fetchSeatMap = useCallback(async () => {
     if (!reserva || !user) return;
@@ -553,7 +512,7 @@ export default function ReservaDetailPage() {
     } finally {
       setSeatLoading(false);
     }
-  }, [reserva?.id, reserva?.packageId, reserva?.experienceId, reserva?.date, user]);
+  }, [reserva, user]);
 
   useEffect(() => {
     if (seatDialogOpen || showEditSection) {
@@ -655,81 +614,24 @@ export default function ReservaDetailPage() {
 
   const handleSaveEditData = async () => {
     if (!reserva || !user) return;
-    const cleanedPassengers = passengerDetailsForm.map((p, i) => ({
-      firstName: String(p.firstName ?? '').trim(),
-      lastName: String(p.lastName ?? '').trim(),
-      document: String(p.document ?? '').trim(),
-      birthDate: String(p.birthDate ?? '').trim(),
-      phone: String(p.phone ?? '').trim(),
-      country: String(p.country ?? '').trim(),
-    }));
+    const checked = checkTravelers(passengerDetailsForm, editForm.customerEmail);
+    const cleanedPassengers = checked.passengers;
     const firstPassenger = cleanedPassengers[0];
-    if (firstPassenger) {
-      if (!firstPassenger.firstName || firstPassenger.firstName.length < 2) {
-        toast.error('Pasajero 1: el nombre debe tener al menos 2 caracteres.');
-        return;
-      }
-      if (!firstPassenger.lastName || firstPassenger.lastName.length < 2) {
-        toast.error('Pasajero 1: el apellido debe tener al menos 2 caracteres.');
-        return;
-      }
-      if (!firstPassenger.document || firstPassenger.document.length < 3) {
-        toast.error('Pasajero 1: el documento debe tener al menos 3 caracteres.');
-        return;
-      }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(firstPassenger.birthDate)) {
-        toast.error('Pasajero 1: la fecha de nacimiento es inválida.');
-        return;
-      }
-      if (!firstPassenger.phone || firstPassenger.phone.length < 8) {
-        toast.error('Pasajero 1: el teléfono debe tener al menos 8 caracteres.');
-        return;
-      }
-      if (!firstPassenger.country || firstPassenger.country.length < 2) {
-        toast.error('Pasajero 1: el país es obligatorio.');
-        return;
-      }
-    }
-    const additionalPassengers = cleanedPassengers.slice(1).filter((p) => p.firstName || p.lastName || p.document || p.birthDate || p.phone || p.country);
-    for (let i = 0; i < additionalPassengers.length; i++) {
-      const p = additionalPassengers[i];
-      const originalIndex = cleanedPassengers.indexOf(p);
-      if (!p.firstName || p.firstName.length < 2) {
-        toast.error(`Pasajero ${originalIndex + 1}: el nombre debe tener al menos 2 caracteres.`);
-        return;
-      }
-      if (!p.lastName || p.lastName.length < 2) {
-        toast.error(`Pasajero ${originalIndex + 1}: el apellido debe tener al menos 2 caracteres.`);
-        return;
-      }
-      if (!p.document || p.document.length < 3) {
-        toast.error(`Pasajero ${originalIndex + 1}: el documento debe tener al menos 3 caracteres.`);
-        return;
-      }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(p.birthDate)) {
-        toast.error(`Pasajero ${originalIndex + 1}: la fecha de nacimiento es inválida.`);
-        return;
-      }
-      if (!p.phone || p.phone.length < 8) {
-        toast.error(`Pasajero ${originalIndex + 1}: el teléfono debe tener al menos 8 caracteres.`);
-        return;
-      }
-      if (!p.country || p.country.trim().length < 2) {
-        toast.error(`Pasajero ${originalIndex + 1}: el país es obligatorio.`);
-        return;
-      }
-    }
-    const finalPassengers = [firstPassenger, ...additionalPassengers].filter(Boolean) as typeof cleanedPassengers;
+    const invalid = checked.errors.findIndex(e => Object.keys(e).length);
+    if (invalid >= 0) return void toast.error(`Pasajero ${invalid + 1}: ${Object.values(checked.errors[invalid])[0]}`);
+    if (!firstPassenger || cleanedPassengers.length !== Number(editForm.peopleTotal)) return void toast.error('Revisá el total de personas.');
+    if (reserva.selectedSeats?.length && new Set(editForm.selectedSeats).size !== cleanedPassengers.length)
+      return void toast.error('Seleccioná una butaca por persona.');
     setSavingEditData(true);
     try {
       const payload: Record<string, any> = { reservationId: reserva.id };
-      if (editForm.customerFirstName.trim()) payload.customerFirstName = editForm.customerFirstName.trim();
-      if (editForm.customerLastName.trim()) payload.customerLastName = editForm.customerLastName.trim();
+      payload.customerFirstName = firstPassenger.firstName;
+      payload.customerLastName = firstPassenger.lastName;
       if (editForm.customerEmail !== undefined) payload.customerEmail = editForm.customerEmail.trim();
-      if (editForm.customerPhone !== undefined) payload.customerPhone = editForm.customerPhone.trim();
-      if (editForm.customerDocument !== undefined) payload.customerDocument = editForm.customerDocument.trim();
-      if (editForm.customerBirthDate !== undefined) payload.customerBirthDate = editForm.customerBirthDate.trim();
-      if (editForm.customerCountry !== undefined) payload.customerCountry = editForm.customerCountry.trim();
+      payload.customerPhone = firstPassenger.phone;
+      payload.customerDocument = firstPassenger.document;
+      payload.customerBirthDate = firstPassenger.birthDate;
+      payload.customerCountry = firstPassenger.country;
       if (editForm.customerComments !== undefined) payload.customerComments = editForm.customerComments.trim();
       if (editForm.pickupPoint !== undefined) payload.pickupPoint = editForm.pickupPoint.trim();
       if (editForm.pickupPointTime !== undefined) {
@@ -742,7 +644,11 @@ export default function ReservaDetailPage() {
       const finalSeatType = autoSeatTypeLabel || editForm.seatType;
       if (typeof finalSeatType === 'string') payload.seatType = finalSeatType;
       if (Array.isArray(editForm.selectedSeats)) payload.selectedSeats = editForm.selectedSeats.filter((s) => s && s.trim());
-      payload.passengerDetails = finalPassengers;
+      payload.passengerDetails = checked.passengers;
+      if (payload.people !== reserva.people) {
+        payload.peopleMinors = checked.minors;
+        payload.peopleAdults = payload.people - checked.minors;
+      }
 
       const token = await user.getIdToken();
       const response = await fetch('/api/admin/reservas', {
@@ -1463,9 +1369,7 @@ export default function ReservaDetailPage() {
     Array.isArray((reserva as any).selectedSeats) ? (reserva as any).selectedSeats.length : 0
   );
   const seatCategoryTotalAmount = getSeatCategoryTotalAmount(selectedExtras as any);
-  const passengerDetails = Array.isArray((reserva as any).passengerDetails)
-    ? (reserva as any).passengerDetails
-    : [];
+  const passengerDetails = passengersWithHolder(reserva).slice(1);
   const paymentRows = payments
     .slice()
     .sort((a, b) => toTimestampMs(b.occurredAt ?? b.createdAt) - toTimestampMs(a.occurredAt ?? a.createdAt));
@@ -1475,6 +1379,7 @@ export default function ReservaDetailPage() {
     try {
       preview = editPrice(reserva, {
         people: Math.floor(Number(editForm.peopleTotal)) || reserva.people,
+        minors: Number(editForm.peopleTotal) !== reserva.people ? checkTravelers(passengerDetailsForm).minors : undefined,
         seats: editForm.selectedSeats.filter(s => s.trim()), pickup: editForm.pickupPoint,
       }, reservationPackage, seatData?.template);
     } catch (error) {
@@ -1847,9 +1752,7 @@ export default function ReservaDetailPage() {
                                 ? (reserva as any).seatType.trim()
                                 : seatTypeFromExtra;
                             const targetPeople = Math.max(1, Number(reserva.people) || 1);
-                            const rawDetails = Array.isArray((reserva as any).passengerDetails)
-                              ? (reserva as any).passengerDetails.filter((p: any) => p && typeof p === 'object')
-                              : [];
+                            const rawDetails = passengersWithHolder(reserva);
                               const initialDetails: PassengerFormItem[] = [];
                               for (let i = 0; i < targetPeople; i++) {
                                 const raw = rawDetails[i];
@@ -1977,8 +1880,8 @@ export default function ReservaDetailPage() {
                         <Label className="text-xs font-medium text-gray-600">País</Label>
                         <div className="relative">
                           <Input
-                            value={editForm.customerCountry}
-                            onChange={(e) => setEditForm((f) => ({ ...f, customerCountry: e.target.value }))}
+                            value={passengerDetailsForm[0]?.country ?? ''}
+                            onChange={(e) => updatePassenger(0, 'country', e.target.value)}
                             placeholder="Argentina"
                             className="h-11 rounded-xl border-gray-200 bg-gray-50/30 pl-10 text-sm focus:ring-2 focus:ring-[#2BB8BF]/10 focus:border-[#2BB8BF]"
                           />
@@ -1994,7 +1897,8 @@ export default function ReservaDetailPage() {
                               min="1"
                               max="50"
                               value={editForm.peopleTotal}
-                              onChange={(e) => setEditForm((f) => ({ ...f, peopleTotal: e.target.value }))}
+                              readOnly
+                              title="Usá Agregar pasajero o Quitar para cambiar la cantidad."
                               placeholder="Ej: 4"
                               className="h-11 rounded-xl border-gray-200 bg-gray-50/30 pl-10 text-sm font-semibold focus:ring-2 focus:ring-[#2BB8BF]/10 focus:border-[#2BB8BF]"
                             />
@@ -2198,7 +2102,7 @@ export default function ReservaDetailPage() {
                               <Users className="h-3.5 w-3.5" />
                             </div>
                             <Label className="text-xs font-medium text-gray-700">
-                              Pasajeros ({passengerDetailsForm.length})
+                              Acompañantes ({Math.max(0, passengerDetailsForm.length - 1)})
                             </Label>
                             <span className="text-[10px] uppercase tracking-widest text-gray-400">
                               Datos de cada persona
@@ -2215,7 +2119,7 @@ export default function ReservaDetailPage() {
                           </Button>
                         </div>
                         <div className="space-y-2.5">
-                          {passengerDetailsForm.map((p, idx) => (
+                          {passengerDetailsForm.map((p, idx) => idx === 0 ? null : (
                             <div
                               key={idx}
                               className="rounded-2xl border border-gray-200 bg-gray-50/50 p-3 ring-1 ring-gray-100"
@@ -2379,7 +2283,7 @@ export default function ReservaDetailPage() {
                   {passengerDetails.length > 0 ? (
                     <div className="space-y-1.5">
                       <p className="text-[10px] uppercase tracking-widest text-gray-500">
-                        Pasajeros ({passengerDetails.length})
+                        Acompañantes ({passengerDetails.length})
                       </p>
                       <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
                         {passengerDetails.map((traveler: any, index: number) => (

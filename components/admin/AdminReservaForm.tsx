@@ -1,14 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ArgentineDateInput } from '@/components/ui/argentine-date-input';
+import PassengerCards, { focusPassenger } from './PassengerCards';
+import { checkTravelers, emptyTraveler, roomAllocation, saleQuote, selectedSeatsInfo, type Traveler } from '@/lib/reservas/manual-sale';
 import {
   Select,
   SelectContent,
@@ -17,15 +17,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { Loader2, Trash2, CheckCircle2, XCircle, Info, Save, TicketPercent } from 'lucide-react';
+import { Loader2, Trash2, CheckCircle2, XCircle, TicketPercent } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import type {
   ReservationRoomSelection,
   ReservationRoomType,
   ReservationStatus,
-  ReservationTravelerDetails,
 } from '@/components/landing-reserva/types';
 import type { Vendor, ReferralLink } from '@/types/vendor';
 import type { DepartureSeat, Paquete, SeatLayoutTemplate } from '@/types';
@@ -37,8 +36,7 @@ import {
   getOperationalDepartureDates,
   resolveDepartureConfig,
   resolveReservationExtraSelections,
-  getSinglePassengerSurchargeSummary,
-  isSinglePassengerSurchargeExtra,
+  withSinglePassengerSurcharge,
 } from '@/lib/packages/resolve-departure';
 import {
   getPackageRoomTypes,
@@ -46,9 +44,6 @@ import {
   getPackageRoomTypeOptions,
   getRoomSelectionSummary,
 } from '@/lib/reservas/room-types';
-import { normalizeTravelerDetails } from '@/lib/reservas/traveler-utils';
-import { getSeatCategoryExtraSummaries, getSeatCategoryTotalAmount, getSeatTypeLabel } from '@/lib/reservas/seat-category-extras';
-import { isValidIsoDateString } from '@/lib/utils/argentine-date';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -60,23 +55,8 @@ type Props = {
   successRedirectBuilder?: (reservationId: string) => string;
 };
 
-type TravelerForm = {
-  firstName: string;
-  lastName: string;
-  birthDate: string;
-  phone: string;
-  document: string;
-  country: string;
-};
-
 type FormState = {
-  customerFirstName: string;
-  customerLastName: string;
   customerEmail: string;
-  customerPhone: string;
-  customerCountry: string;
-  customerDocument: string;
-  customerBirthDate: string;
   customerComments: string;
   selectedPackageId: string;
   date: string;
@@ -91,26 +71,11 @@ type FormState = {
   roomType: ReservationRoomType | '';
   roomSelection: ReservationRoomSelection[];
   selectedSeatIds: string[];
-  passengerDetails: TravelerForm[];
-};
-
-const EMPTY_TRAVELER: TravelerForm = {
-  firstName: '',
-  lastName: '',
-  birthDate: '',
-  phone: '',
-  document: '',
-  country: '',
+  passengerDetails: Traveler[];
 };
 
 const getDefaultFormState = (paquetes: Paquete[]): FormState => ({
-  customerFirstName: '',
-  customerLastName: '',
   customerEmail: '',
-  customerPhone: '',
-  customerCountry: '',
-  customerDocument: '',
-  customerBirthDate: '',
   customerComments: '',
   selectedPackageId: paquetes[0]?.id ?? '',
   date: 'sin-fecha',
@@ -125,7 +90,7 @@ const getDefaultFormState = (paquetes: Paquete[]): FormState => ({
   roomType: '',
   roomSelection: [],
   selectedSeatIds: [],
-  passengerDetails: [],
+  passengerDetails: [{ ...emptyTraveler }],
 });
 
 const formatAmountCents = (amount: number, currency: string): string => {
@@ -178,7 +143,7 @@ function FormSection({
   optional?: boolean;
 }) {
   return (
-    <div className="space-y-4 rounded-2xl border border-gray-100 bg-white/80 p-5 shadow-sm transition-all hover:shadow-md">
+    <div className="space-y-4 rounded-2xl border border-gray-100 bg-white/80 p-3 shadow-sm transition-all hover:shadow-md sm:p-5">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
@@ -197,19 +162,19 @@ export default function AdminReservaForm({
   paquetes,
   submissionMode = 'admin',
   lockedVendor = null,
-  existingReservationsHref = '/admin/ventas',
   successRedirectBuilder,
 }: Props) {
   const isVendorMode = submissionMode === 'vendor';
   const router = useRouter();
   const { user } = useAuth();
 
-  // Cargar estado inicial desde localStorage o usar valores por defecto
   const [form, setForm] = useState<FormState>(() => {
     return getDefaultFormState(paquetes);
   });
 
   const [submitting, setSubmitting] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const seatRequest = useRef(0);
   const [attachments, setAttachments] = useState<AttachmentPreview[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [stockInfo, setStockInfo] = useState<{ baseCapacity: number; available: number } | null>(null);
@@ -259,9 +224,7 @@ export default function AdminReservaForm({
     return resolveDepartureConfig(selectedPaquete, form.date);
   }, [selectedPaquete, form.date]);
 
-  const currency = String(
-    resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS'
-  ).toUpperCase();
+  const currency = (resolvedSelectedDeparture?.currency ?? 'ars').toUpperCase();
 
   const pickupPointOptions = useMemo(
     () =>
@@ -279,144 +242,46 @@ export default function AdminReservaForm({
     [pickupPointOptions]
   );
 
+  const seats = useMemo(() => selectedSeatsInfo(form.selectedSeatIds, seatData?.seats ?? [], seatData?.template),
+    [seatData, form.selectedSeatIds]);
+  const selectedSeatLabels = useMemo(() => seats.map(s => s.label), [seats]);
   const selectedExtras = useMemo(() => {
     if (!selectedPaquete) return [];
     return resolveReservationExtraSelections({
       paquete: selectedPaquete,
       pickupPoint: form.pickupPoint || null,
-      selectedSeats: form.selectedSeatIds,
+      selectedSeats: selectedSeatLabels,
       seatLayoutTemplate: seatData?.template ?? null,
     });
-  }, [form.pickupPoint, seatData?.template, selectedPaquete, form.selectedSeatIds]);
-
-  const seatCategoryExtraDetails = useMemo(
-    () => getSeatCategoryExtraSummaries(selectedExtras),
-    [selectedExtras]
-  );
+  }, [form.pickupPoint, seatData?.template, selectedPaquete, selectedSeatLabels]);
 
   const availableRoomTypeOptions = useMemo(() => getPackageRoomTypeOptions(selectedPaquete), [selectedPaquete]);
   const availableRoomTypes = useMemo(() => getPackageRoomTypes(selectedPaquete), [selectedPaquete]);
   const computedPricing = useMemo(() => {
-    if (!selectedPaquete) return null;
+    if (!selectedPaquete || !peopleTotal) return null;
     return computeReservationPricing(selectedPaquete, form.date, {
       peopleAdults: Math.max(0, Number(form.adults) || 0),
       peopleMinors: Math.max(0, Number(form.minors) || 0),
       roomType: form.roomType,
       selectedExtras,
     });
-  }, [form.adults, form.date, form.minors, form.roomType, selectedExtras, selectedPaquete]);
+  }, [form.adults, form.date, form.minors, form.roomType, selectedExtras, selectedPaquete, peopleTotal]);
 
-  const originalPackageAmount = useMemo(() => {
-    if (!computedPricing?.baseUnitAmount || peopleTotal < 1) return 0;
-    return computedPricing.baseUnitAmount * peopleTotal;
-  }, [computedPricing?.baseUnitAmount, peopleTotal]);
-
-  const singlePassengerSurcharge = useMemo(
-    () =>
-      getSinglePassengerSurchargeSummary({
-        people: peopleTotal,
-        baseSubtotalAmount: computedPricing?.baseSubtotalAmount ?? 0,
-        selectedExtras,
-      }),
-    [peopleTotal, computedPricing?.baseSubtotalAmount, selectedExtras]
-  );
+  const quote = computedPricing && saleQuote(computedPricing, couponQuote?.discount.montoDescuento ?? 0);
+  const review = useMemo(() => checkTravelers(form.passengerDetails, form.customerEmail), [form.passengerDetails, form.customerEmail]);
+  const primary = review.passengers[0];
+  const maxPeople = Math.min(50, resolvedSelectedDeparture?.maxPeople ?? 50);
+  const agesMismatch = review.errors.every(e => !e.birthDate) && review.minors !== form.minors;
 
   const seatsEnabled = Boolean(
     resolvedSelectedDeparture?.seatsEnabled && resolvedSelectedDeparture?.seatLayoutId
   );
 
-  // Validaciones en tiempo real
-  const validations = useMemo(() => {
-    const firstPassenger = form.passengerDetails[0];
-    const firstPassengerComplete =
-      Boolean(firstPassenger) &&
-      firstPassenger.firstName.trim().length >= 2 &&
-      firstPassenger.lastName.trim().length >= 2 &&
-      isValidIsoDateString(firstPassenger.birthDate) &&
-      firstPassenger.phone.trim().length >= 8 &&
-      firstPassenger.document.trim().length >= 3 &&
-      String(firstPassenger.country || '').trim().length >= 2;
-
-    return {
-      customerFirstName: form.customerFirstName.trim().length >= 2,
-      customerLastName: form.customerLastName.trim().length >= 2,
-      customerEmail: !form.customerEmail.trim() || EMAIL_REGEX.test(form.customerEmail.trim()),
-      customerBirthDate: isValidIsoDateString(form.customerBirthDate.trim()),
-      hasEnoughPeople: peopleTotal >= 1,
-      roomCompatible:
-        availableRoomTypes.length === 0 ||
-        availableRoomTypes.includes(form.roomType as ReservationRoomType),
-      seatsSelected: !seatsEnabled || form.selectedSeatIds.length === peopleTotal,
-      firstPassengerComplete,
-    };
-  }, [availableRoomTypes, form, peopleTotal, seatsEnabled]);
-
-  const isFormValid = useMemo(() => {
-    return (
-      validations.customerFirstName &&
-      validations.customerLastName &&
-      validations.customerEmail &&
-      validations.customerBirthDate &&
-      validations.hasEnoughPeople &&
-      validations.roomCompatible &&
-      validations.seatsSelected &&
-      validations.firstPassengerComplete
-    );
-  }, [validations]);
-
-  // Actualizar pasajeros adicionales según la cantidad de personas
-  useEffect(() => {
-    if (peopleTotal < 1) return;
-    setForm((prev) => {
-      if (prev.passengerDetails.length === peopleTotal) return prev;
-      const first = prev.passengerDetails[0] ?? { ...EMPTY_TRAVELER };
-      const rest = prev.passengerDetails.slice(1, peopleTotal);
-      while (rest.length < peopleTotal - 1) rest.push({ ...EMPTY_TRAVELER });
-      return { ...prev, passengerDetails: [first, ...rest] };
-    });
-  }, [peopleTotal]);
-
-  // Sincronizar primer pasajero con datos del cliente
-  useEffect(() => {
-    if (peopleTotal < 1 || form.passengerDetails.length < 1) return;
-
-    const first = form.passengerDetails[0];
-    const needsSync =
-      !first.firstName.trim() ||
-      !first.lastName.trim() ||
-      !first.birthDate.trim() ||
-      !first.phone.trim() ||
-      !first.document.trim() ||
-      !first.country.trim();
-
-    if (peopleTotal === 1 || needsSync) {
-      setForm((prev) => {
-        const currentFirst = prev.passengerDetails[0];
-        if (!currentFirst) return prev;
-        const synced = {
-          ...currentFirst,
-          firstName: form.customerFirstName.trim() || currentFirst.firstName,
-          lastName: form.customerLastName.trim() || currentFirst.lastName,
-          birthDate: form.customerBirthDate.trim() || currentFirst.birthDate,
-          phone: form.customerPhone.trim() || currentFirst.phone,
-          document: form.customerDocument.trim() || currentFirst.document,
-          country: form.customerCountry.trim() || currentFirst.country,
-        };
-        const hasChanged =
-          synced.firstName !== currentFirst.firstName ||
-          synced.lastName !== currentFirst.lastName ||
-          synced.birthDate !== currentFirst.birthDate ||
-          synced.phone !== currentFirst.phone ||
-          synced.document !== currentFirst.document ||
-          synced.country !== currentFirst.country;
-        if (!hasChanged) return prev;
-        return {
-          ...prev,
-          passengerDetails: [synced, ...prev.passengerDetails.slice(1)],
-        };
-      });
-    }
-  }, [peopleTotal, form.customerFirstName, form.customerLastName, form.customerBirthDate, form.customerPhone, form.customerDocument, form.customerCountry]);
+  const validations = {
+    hasEnoughPeople: peopleTotal >= 1 && peopleTotal <= maxPeople,
+    roomCompatible: !availableRoomTypes.length || availableRoomTypes.includes(form.roomType),
+    seatsSelected: !seatsEnabled || (peopleTotal === new Set(selectedSeatLabels).size && peopleTotal === seats.length),
+  };
 
   // Limpiar una habitación que no esté disponible para el paquete seleccionado.
   useEffect(() => {
@@ -533,8 +398,9 @@ export default function AdminReservaForm({
   }, [form.date, isVendorMode, selectedPaquete?.id, user]);
 
   // Cargar mapa de butacas
-  const fetchSeatMap = async () => {
+  const fetchSeatMap = useCallback(async () => {
     if (!user || !selectedPaquete?.id || form.date === 'sin-fecha' || !seatsEnabled) return;
+    const request = ++seatRequest.current;
     setSeatLoading(true);
     try {
       const token = await user.getIdToken();
@@ -547,34 +413,29 @@ export default function AdminReservaForm({
         throw new Error(d?.error || 'No se pudo cargar el mapa de butacas');
       }
       const json = await res.json();
+      if (request !== seatRequest.current) return;
       if (!json?.enabled) {
         setSeatData(null);
         setForm((prev) => (prev.selectedSeatIds.length === 0 ? prev : { ...prev, selectedSeatIds: [] }));
         return;
       }
       setSeatData({ template: json.template, seats: json.seats });
-    } catch {
+    } catch (error) {
+      if (request !== seatRequest.current) return;
       setSeatData(null);
+      toast.error(error instanceof Error ? error.message : 'No se pudo cargar el mapa de butacas.');
     } finally {
-      setSeatLoading(false);
+      if (request === seatRequest.current) setSeatLoading(false);
     }
-  };
+  }, [user, selectedPaquete?.id, form.date, seatsEnabled, isVendorMode]);
 
   useEffect(() => {
+    seatRequest.current++;
+    setSeatLoading(false);
     setSeatData(null);
     setForm((prev) => (prev.selectedSeatIds.length === 0 ? prev : { ...prev, selectedSeatIds: [] }));
     if (seatsEnabled) void fetchSeatMap();
-  }, [seatsEnabled, selectedPaquete?.id, form.date, user]);
-
-  const seatLabelById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of seatData?.seats ?? []) map.set(String(s.seatId), String(s.label));
-    return map;
-  }, [seatData?.seats]);
-
-  const selectedSeatLabels = useMemo(() => {
-    return form.selectedSeatIds.map((id) => seatLabelById.get(id) || id).filter(Boolean);
-  }, [form.selectedSeatIds, seatLabelById]);
+  }, [seatsEnabled, fetchSeatMap]);
 
   useEffect(() => {
     const normalizedCode = couponCode.trim().toUpperCase();
@@ -621,7 +482,7 @@ export default function AdminReservaForm({
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error ?? 'No se pudo validar el cupón.');
-        setCouponQuote(result);
+        if (!controller.signal.aborted) setCouponQuote(result);
       } catch (error) {
         if (!controller.signal.aborted) setCouponQuoteError(error instanceof Error ? error.message : 'No se pudo validar el cupón.');
       } finally {
@@ -636,15 +497,37 @@ export default function AdminReservaForm({
 
   // Manejar cambios en el formulario
   const handleFormChange = (field: keyof FormState, value: any) => {
+    if (field === 'selectedPackageId') {
+      setForm(prev => ({ ...prev, selectedPackageId: value, date: 'sin-fecha', pickupPoint: '', selectedSeatIds: [], roomType: '', roomSelection: [] }));
+      return;
+    }
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
-  const handleTravelerChange = (index: number, field: keyof TravelerForm, value: string) => {
+  const changeCount = (field: 'adults' | 'minors', input: string) => {
+    const other = field === 'adults' ? form.minors : form.adults;
+    const value = Math.max(0, Math.min(50 - other, Math.floor(Number(input) || 0)));
+    const count = value + other;
+    const keep = Math.max(1, count);
+    const removed = form.passengerDetails.slice(keep);
+    if ((removed.some(p => p.firstName || p.lastName || p.phone || p.document || p.birthDate || p.usePrimaryPhone ||
+        (p.country && p.country !== primary.country)) || form.selectedSeatIds.length > keep) &&
+        !window.confirm(`Al reducir el grupo se quitarán los últimos pasajeros y las butacas sobrantes. ¿Continuar?`)) return;
+    const passengerDetails = form.passengerDetails.slice(0, keep);
+    while (passengerDetails.length < keep) passengerDetails.push({ ...emptyTraveler, country: primary.country });
+    setForm(prev => ({ ...prev, [field]: value, passengerDetails, selectedSeatIds: prev.selectedSeatIds.slice(0, keep),
+      roomSelection: prev.roomType ? [roomAllocation(prev.roomType, count)] : [] }));
+  };
+
+  const handleTravelerChange = (index: number, field: keyof Traveler, value: string | boolean) => {
     setForm((prev) => ({
       ...prev,
-      passengerDetails: prev.passengerDetails.map((item, itemIndex) =>
-        itemIndex === index ? { ...item, [field]: value } : item
-      ),
+      passengerDetails: prev.passengerDetails.map((item, itemIndex) => {
+        if (itemIndex === index) return { ...item, [field]: value };
+        if (!index && field === 'country' && item.country === prev.passengerDetails[0].country)
+          return { ...item, country: String(value) };
+        return item;
+      }),
     }));
   };
 
@@ -704,51 +587,6 @@ export default function AdminReservaForm({
     setAttachments((prev) => prev.filter((item) => item.id !== attachment.id));
   };
 
-  // Limpiar borrador
-  const clearDraft = () => {
-    setForm(getDefaultFormState(paquetes));
-    setAttachments([]);
-    setCouponCode('');
-    setCouponQuote(null);
-    setCouponQuoteError('');
-    toast.success('Borrador limpiado');
-  };
-
-  const sanitizedPassengerDetails = useMemo<ReservationTravelerDetails[]>(() => {
-    const first = form.passengerDetails[0];
-    const hasFirst =
-      Boolean(first) &&
-      first.firstName.trim().length >= 2 &&
-      first.lastName.trim().length >= 2;
-
-    const cleaned = form.passengerDetails
-      .map((traveler) =>
-        normalizeTravelerDetails({
-          firstName: traveler.firstName.trim(),
-          lastName: traveler.lastName.trim(),
-          birthDate: traveler.birthDate.trim(),
-          phone: traveler.phone.trim(),
-          document: traveler.document.trim(),
-          country: traveler.country.trim(),
-        })
-      )
-      .filter((traveler) => {
-        if (!hasFirst) return false;
-        if (traveler === form.passengerDetails[0]) return true;
-        return (
-          traveler.firstName.length >= 2 &&
-          traveler.lastName.length >= 2 &&
-          traveler.birthDate.length > 0 &&
-          traveler.phone.length >= 8 &&
-          traveler.document.length >= 3 &&
-          traveler.country.length >= 2
-        );
-      });
-
-    if (!hasFirst) return [];
-    return cleaned;
-  }, [form.passengerDetails]);
-
   // Submit
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -756,10 +594,18 @@ export default function AdminReservaForm({
       toast.error(couponQuoteError || 'Esperá a que el cupón termine de validarse.');
       return;
     }
-    if (!isFormValid) {
-      toast.error('Por favor completá todos los campos obligatorios');
-      return;
+    setAttempted(true);
+    if (submitting || uploadingFiles) return;
+    if (!validations.hasEnoughPeople || !quote) return void toast.error(`Seleccioná entre 1 y ${maxPeople} pasajeros.`);
+    if (!validations.roomCompatible) return void toast.error('Seleccioná la distribución de habitaciones.');
+    if (!validations.seatsSelected) return void toast.error('Elegí una salida y una butaca por pasajero.');
+    const invalid = review.errors.findIndex(e => Object.keys(e).length);
+    if (invalid >= 0) {
+      focusPassenger(invalid, Object.keys(review.errors[invalid])[0]);
+      return void toast.error(`Revisá los datos del pasajero ${invalid + 1}.`);
     }
+    if (agesMismatch) return void toast.error('Revisá las cantidades de adultos y menores.');
+    if (couponQuote && quote.total !== couponQuote.totalCents) return void toast.error('La tarifa cambió. Actualizá la página para revisar la venta.');
     if (!selectedPaquete) {
       toast.error('Seleccioná un paquete antes de continuar');
       return;
@@ -775,26 +621,21 @@ export default function AdminReservaForm({
       const requestBody = {
         packageId: selectedPaquete.id,
         date: form.date,
-        ...(isVendorMode
-          ? {
-              people: peopleTotal,
-            }
-          : {
-              peopleAdults: Math.max(0, Number(form.adults) || 0),
-              peopleMinors: Math.max(0, Number(form.minors) || 0),
-            }),
+        peopleAdults: form.adults,
+        peopleMinors: form.minors,
+        expectedQuote: quote,
         ...(!isVendorMode ? { status: form.status } : {}),
         ...(!isVendorMode ? { allowOverbook: Boolean(form.allowOverbook) } : {}),
-        customerEmail: form.customerEmail,
-        customerFirstName: form.customerFirstName,
-        customerLastName: form.customerLastName,
-        customerPhone: form.customerPhone || undefined,
-        customerCountry: form.customerCountry || undefined,
-        customerDocument: form.customerDocument || undefined,
-        customerBirthDate: form.customerBirthDate || undefined,
+        customerEmail: form.customerEmail.trim(),
+        customerFirstName: primary.firstName,
+        customerLastName: primary.lastName,
+        customerPhone: primary.phone,
+        customerCountry: primary.country,
+        customerDocument: primary.document,
+        customerBirthDate: primary.birthDate,
         ...(!isVendorMode && couponCode.trim() ? { couponCode: couponCode.trim().toUpperCase() } : {}),
         customerComments: form.customerComments || undefined,
-        passengerDetails: sanitizedPassengerDetails,
+        passengerDetails: review.passengers,
         ...(form.pickupPoint ? { pickupPoint: form.pickupPoint } : {}),
         ...(form.pickupPoint ? { pickupPointTime: pickupPointTimes.get(form.pickupPoint) || null } : {}),
         ...(form.roomType ? { roomType: form.roomType } : {}),
@@ -819,7 +660,7 @@ export default function AdminReservaForm({
             : {}),
       };
 
-      const response = await fetch(isVendorMode ? '/api/vendor/reservas' : '/api/admin/reservas', {
+      const response = await fetch('/api/admin/reservas', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -852,12 +693,73 @@ export default function AdminReservaForm({
     }
   };
 
+  const money = (value: number) => formatAmountCents(value, currency);
+  const seatList = seats.length > 0 && <div className="mt-3 divide-y rounded-xl border bg-white px-3 text-sm">
+    {seats.map(s => <div key={s.id} className="flex flex-wrap items-center gap-2 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold">Butaca {s.label} <span className="text-xs font-normal text-slate-500">· Piso {s.floor}</span></p>
+        <span className={`inline-block rounded-md border px-2 py-0.5 text-xs ${s.tone}`}>{s.category}</span>
+      </div>
+      <span className="font-medium tabular-nums">{s.amount ? `+ ${money(s.amount)}` : 'Incluida'}</span>
+      <Button type="button" variant="ghost" size="icon" aria-label={`Quitar butaca ${s.label}`} disabled={submitting}
+        onClick={() => handleFormChange('selectedSeatIds', form.selectedSeatIds.filter(id => id !== s.id))}>
+        <Trash2 className="size-4" />
+      </Button>
+    </div>)}
+    <p className="flex justify-between gap-2 py-3 font-semibold text-teal-800">Adicional de butacas
+      <span>{money(seats.reduce((sum, s) => sum + s.amount, 0))}</span>
+    </p>
+  </div>;
+  const priceLine = (label: string, value: string, strong = false) => (
+    <div className={`flex items-baseline justify-between gap-2 py-1 ${strong ? 'font-semibold text-slate-900' : 'text-slate-600'}`}>
+      <dt className="min-w-0 break-words">{label}</dt><dd className="shrink-0 tabular-nums">{value}</dd>
+    </div>
+  );
+  const breakdown = quote && computedPricing && <details id="sale-total" className="group mt-4 scroll-mt-32 rounded-xl border border-teal-100 bg-teal-50/60">
+    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 p-3 text-teal-950">
+      <span className="text-sm font-semibold">Total de la venta
+        <span className="block text-xs font-normal text-teal-700 group-open:hidden">Ver desglose ▾</span>
+        <span className="hidden text-xs font-normal text-teal-700 group-open:block">Ocultar desglose ▴</span>
+      </span>
+      <strong className="text-lg tabular-nums">{money(quote.total)}</strong>
+    </summary>
+    <div className="space-y-3 border-t bg-white p-3 text-sm">
+      <dl>
+        {form.adults > 0 && priceLine(`Adultos · ${form.adults} × ${money(computedPricing.unitAmountAdults)}`, money(form.adults * computedPricing.unitAmountAdults))}
+        {form.minors > 0 && priceLine(`Menores · ${form.minors} × ${money(computedPricing.unitAmountMinors)}`, money(form.minors * computedPricing.unitAmountMinors))}
+        {priceLine('Subtotal del paquete', money(quote.base), true)}
+      </dl>
+      <dl className="border-t pt-2">
+        {withSinglePassengerSurcharge({ selectedExtras, people: peopleTotal, baseSubtotalAmount: quote.base })
+          .filter(e => e.source !== 'seatCategory').map(e => <div key={e.code}>
+            {priceLine(`${e.label}${e.scope === 'per_person' ? ` · ${peopleTotal} × ${money(e.amount)}` : ''}`,
+              `+ ${money(getReservationExtraTotalAmount(e, peopleTotal))}`)}
+          </div>)}
+        {seats.map(s => <div key={s.id}>
+          {priceLine(`Butaca ${s.label} · ${s.category} · Piso ${s.floor}`, s.amount ? `+ ${money(s.amount)}` : 'Incluida')}
+        </div>)}
+        {priceLine('Subtotal de adicionales', money(quote.extras), true)}
+      </dl>
+      <dl className="border-t pt-2">
+        {priceLine('Subtotal sin descuentos', money(quote.base + quote.extras))}
+        {priceLine(couponQuote ? `Cupón ${couponQuote.couponCode}` : 'Descuentos', `${quote.discount ? '− ' : ''}${money(quote.discount)}`)}
+        {priceLine(`Total final · ${currency}`, money(quote.total), true)}
+      </dl>
+    </div>
+  </details>;
+
   return (
     <div className="space-y-6">
+      {quote && <button type="button" className="sticky top-16 z-20 flex w-full flex-wrap justify-between rounded-xl bg-teal-800 px-4 py-3 text-sm font-semibold text-white lg:hidden"
+        onClick={() => {
+          const total = document.getElementById('sale-total') as HTMLDetailsElement;
+          total.open = true;
+          total.scrollIntoView({ block: 'start' });
+        }}><span>Ver total y desglose ↓</span><span>{money(quote.total)}</span></button>}
 
-      <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-        <div className="space-y-5">
-          <form onSubmit={handleSubmit} className="space-y-5">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+        <div className="min-w-0 space-y-5">
+          <form id="manual-sale" noValidate onSubmit={handleSubmit} className="space-y-5">
             {/* Sección 1: Datos básicos de la reserva */}
             <FormSection title="Información de la reserva">
               <div className="grid gap-4 md:grid-cols-3">
@@ -922,6 +824,7 @@ export default function AdminReservaForm({
                       onChange={(event) => handleFormChange('date', event.target.value || 'sin-fecha')}
                     />
                   )}
+                  {seatsEnabled && form.date === 'sin-fecha' && <p className="text-xs text-amber-800">Elegí una salida para habilitar las butacas.</p>}
                   <div className="flex flex-wrap gap-2 text-xs text-gray-500 mt-1">
                     {form.date !== 'sin-fecha' && (
                       <span>
@@ -955,7 +858,8 @@ export default function AdminReservaForm({
                         min={0}
                         max={50}
                         value={form.adults}
-                        onChange={(e) => handleFormChange('adults', parseInt(e.target.value || '0', 10))}
+                        aria-label="Adultos"
+                        onChange={(e) => changeCount('adults', e.target.value)}
                       />
                     </div>
                     <div className="space-y-1">
@@ -965,17 +869,18 @@ export default function AdminReservaForm({
                         min={0}
                         max={50}
                         value={form.minors}
-                        onChange={(e) => handleFormChange('minors', parseInt(e.target.value || '0', 10))}
+                        aria-label="Menores"
+                        onChange={(e) => changeCount('minors', e.target.value)}
                       />
                     </div>
                   </div>
                   <ValidationFeedback
                     valid={validations.hasEnoughPeople}
-                    message={validations.hasEnoughPeople ? 'Cantidad válida' : 'Se necesitan al menos 1 persona'}
+                    message={validations.hasEnoughPeople ? `${peopleTotal} en total` : `Seleccioná entre 1 y ${maxPeople} pasajeros.`}
                   />
                   <p className="text-xs text-gray-500 mt-1">
                     Máximo por reserva:{' '}
-                    {selectedPaquete?.bookingConfig?.maxPeoplePerBooking ?? selectedPaquete?.capacidadMaxima ?? 50}
+                    {maxPeople}
                   </p>
                 </div>
               </div>
@@ -1019,7 +924,7 @@ export default function AdminReservaForm({
                           setForm((prev) => ({
                             ...prev,
                             roomType,
-                            roomSelection: [{ roomType, quantity: 1 }],
+                            roomSelection: [roomAllocation(roomType, peopleTotal)],
                           }));
                         }}
                       >
@@ -1038,7 +943,7 @@ export default function AdminReservaForm({
                         valid={validations.roomCompatible}
                         message={
                           validations.roomCompatible
-                            ? `Habitación elegida: ${getPackageRoomTypeLabel(selectedPaquete, form.roomType)}.`
+                            ? `${form.roomSelection[0]?.quantity ?? 1} × ${getPackageRoomTypeLabel(selectedPaquete, form.roomType)}.`
                             : 'Seleccioná uno de los tipos de habitación disponibles.'
                         }
                       />
@@ -1054,15 +959,12 @@ export default function AdminReservaForm({
                         <div className="text-xs text-gray-600">
                           Seleccionadas: <span className="font-semibold text-gray-900">{selectedSeatLabels.length}</span> / {peopleTotal}
                         </div>
-                        {selectedSeatLabels.length > 0 && (
-                          <div className="mt-1 text-xs text-gray-600">{selectedSeatLabels.join(', ')}</div>
-                        )}
                         <ValidationFeedback
                           valid={validations.seatsSelected}
-                          message={validations.seatsSelected ? 'Todas las butacas seleccionadas' : 'Faltan butacas por seleccionar'}
+                          message={validations.seatsSelected ? 'Todas las butacas seleccionadas' : `Pendientes: ${peopleTotal - seats.length}`}
                         />
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           type="button"
                           variant="outline"
@@ -1072,7 +974,7 @@ export default function AdminReservaForm({
                             if (!seatData) void fetchSeatMap();
                           }}
                         >
-                          Elegir butacas
+                          {seats.length ? 'Modificar selección' : 'Elegir butacas'}
                         </Button>
                         <Button
                           type="button"
@@ -1085,172 +987,22 @@ export default function AdminReservaForm({
                       </div>
                     </div>
 
-                    {seatCategoryExtraDetails.length > 0 && (
-                      <div className="mt-3 space-y-1.5">
-                        {seatCategoryExtraDetails.map((extra) => (
-                          <div key={`${extra.code}-${extra.label}`} className="text-sm text-gray-700">
-                            {extra.label}
-                            <span className="text-xs text-gray-500">
-                              {' '}
-                              · {formatAmountCents(extra.unitAmount, currency)} x {extra.quantity} ={' '}
-                              {formatAmountCents(extra.totalAmount, currency)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    {seatList}
                   </div>
                 )}
               </FormSection>
             )}
 
-            {/* Sección 3: Datos del cliente */}
-            <FormSection title="Pasajero 1">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label>Nombre *</Label>
-                  <Input
-                    required
-                    value={form.customerFirstName}
-                    onChange={(event) => handleFormChange('customerFirstName', event.target.value)}
-                  />
-                  <ValidationFeedback
-                    valid={form.customerFirstName.trim() === '' ? null : validations.customerFirstName}
-                    message={validations.customerFirstName ? 'Nombre válido' : 'Nombre demasiado corto'}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Apellido *</Label>
-                  <Input
-                    required
-                    value={form.customerLastName}
-                    onChange={(event) => handleFormChange('customerLastName', event.target.value)}
-                  />
-                  <ValidationFeedback
-                    valid={form.customerLastName.trim() === '' ? null : validations.customerLastName}
-                    message={validations.customerLastName ? 'Apellido válido' : 'Apellido demasiado corto'}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Email</Label>
-                  <Input
-                    type="email"
-                    placeholder="Opcional — se usa para envío de comprobante"
-                    value={form.customerEmail}
-                    onChange={(event) => handleFormChange('customerEmail', event.target.value)}
-                  />
-                  <ValidationFeedback
-                    valid={form.customerEmail.trim() === '' ? null : validations.customerEmail}
-                    message={form.customerEmail.trim() === '' ? 'Podés dejarlo en blanco' : validations.customerEmail ? 'Email válido' : 'Email inválido'}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2 mt-4">
-                <div className="space-y-1.5">
-                  <Label>Teléfono</Label>
-                  <Input
-                    type="tel"
-                    value={form.customerPhone}
-                    onChange={(event) => handleFormChange('customerPhone', event.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>País</Label>
-                  <Input
-                    value={form.customerCountry}
-                    onChange={(event) => handleFormChange('customerCountry', event.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2 mt-4">
-                <div className="space-y-1.5">
-                  <Label>Documento o DNI</Label>
-                  <Input
-                    value={form.customerDocument}
-                    onChange={(event) => handleFormChange('customerDocument', event.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Fecha de nacimiento *</Label>
-                  <ArgentineDateInput
-                    id="customerBirthDate"
-                    value={form.customerBirthDate}
-                    onChange={(value) => handleFormChange('customerBirthDate', value)}
-                  />
-                  <ValidationFeedback
-                    valid={form.customerBirthDate.trim() === '' ? null : validations.customerBirthDate}
-                    message={validations.customerBirthDate ? 'Fecha válida' : 'Fecha inválida'}
-                  />
-                </div>
-              </div>
-            </FormSection>
-
-            {/* Sección 4: Pasajeros adicionales (solo cuando hay más de 1) */}
-            {peopleTotal > 1 && form.passengerDetails.length >= 1 && (
-              <FormSection title={`Pasajeros (${form.passengerDetails.length})`}>
-                <div className="space-y-4">
-                  {form.passengerDetails.map((traveler, index) => (
-                    <div key={`traveler-${index}`} className="rounded-2xl border border-gray-100 bg-white p-5">
-                      <p className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                        Pasajero {index + 1}
-                        {index === 0 && <span className="text-xs text-[#2BB8BF] font-medium">(Titular)</span>}
-                      </p>
-                      <div className="grid gap-3 md:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">Nombre *</Label>
-                          <Input
-                            value={traveler.firstName}
-                            onChange={(event) => handleTravelerChange(index, 'firstName', event.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">Apellido *</Label>
-                          <Input
-                            value={traveler.lastName}
-                            onChange={(event) => handleTravelerChange(index, 'lastName', event.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">Fecha de nacimiento *</Label>
-                          <ArgentineDateInput
-                            value={traveler.birthDate}
-                            onChange={(value) => handleTravelerChange(index, 'birthDate', value)}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">Teléfono *</Label>
-                          <Input
-                            value={traveler.phone}
-                            onChange={(event) => handleTravelerChange(index, 'phone', event.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">Documento *</Label>
-                          <Input
-                            value={traveler.document}
-                            onChange={(event) => handleTravelerChange(index, 'document', event.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs text-gray-600">País *</Label>
-                          <Input
-                            value={traveler.country}
-                            onChange={(event) => handleTravelerChange(index, 'country', event.target.value)}
-                            placeholder="País del pasajero"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                  <ValidationFeedback
-                     valid={validations.firstPassengerComplete}
-                     message={validations.firstPassengerComplete ? 'Datos del pasajero 1 completos' : 'Completá los datos del pasajero 1'}
-                  />
-                </div>
-              </FormSection>
-            )}
+            {peopleTotal > 0 && <FormSection title="Pasajeros">
+              <PassengerCards travelers={form.passengerDetails} review={review} attempted={attempted}
+                onChange={handleTravelerChange} email={form.customerEmail} onEmail={value => handleFormChange('customerEmail', value)} />
+              {agesMismatch && <div role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+                Las edades no coinciden con la cantidad de adultos y menores elegida.
+                <Button type="button" variant="outline" className="mt-2 block" onClick={() => setForm(prev => ({
+                  ...prev, adults: peopleTotal - review.minors, minors: review.minors,
+                }))}>Usar {peopleTotal - review.minors} adultos y {review.minors} menores</Button>
+              </div>}
+            </FormSection>}
 
             {/* Sección 5: Referidos */}
             {!isVendorMode && (
@@ -1340,7 +1092,7 @@ export default function AdminReservaForm({
                   />
                 </div>
 
-                <div className="space-y-3">
+                {!isVendorMode && <div className="space-y-3">
                   <Label>Comprobantes y archivos</Label>
                   <div className="flex items-center gap-3">
                     <Button variant="outline" className="rounded-full px-4" asChild>
@@ -1381,31 +1133,18 @@ export default function AdminReservaForm({
                   ) : (
                     <p className="text-xs text-gray-500">Aún no cargaste comprobantes.</p>
                   )}
-                </div>
+                </div>}
               </div>
             </FormSection>
 
-            {/* Botón de submit */}
-            <div className="flex flex-col gap-3 pt-4">
-              <Button type="submit" variant="success" disabled={submitting || !isFormValid || (!isVendorMode && Boolean(couponCode.trim()) && (!couponQuote || couponQuoteLoading || Boolean(couponQuoteError)))} className="text-base py-6">
-                {submitting ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Guardando reserva
-                  </>
-                ) : (
-                  'Reservar'
-                )}
-              </Button>
-            </div>
           </form>
         </div>
 
         {/* Columna derecha: Resumen */}
-        <Card className="h-fit sticky top-6 space-y-5 bg-gradient-to-b from-secondary/10 to-white/70 shadow-lg">
+        <Card className="h-fit min-w-0 bg-gradient-to-b from-secondary/10 to-white/70 shadow-lg lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-auto">
           <CardHeader className="space-y-2">
-            <CardTitle className="text-base font-semibold text-gray-900">Resumen instantáneo</CardTitle>
-            <p className="text-xs text-gray-500">Revisa los datos antes de confirmar.</p>
+            <CardTitle className="text-base font-semibold text-gray-900">Resumen de la venta</CardTitle>
+            <p className="text-xs text-gray-500">Revisá los datos antes de confirmar.</p>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-1 rounded-2xl border border-gray-100 bg-white/80 p-4">
@@ -1421,7 +1160,8 @@ export default function AdminReservaForm({
                 <div className="space-y-1 rounded-2xl border border-gray-100 bg-white/80 p-4">
                   <p className="text-xs uppercase tracking-wide text-gray-500">Fecha</p>
                   <p className="text-sm font-semibold text-gray-900">{formattedDateLabel}</p>
-                  <p className="text-xs text-gray-500 mt-1">Personas: {peopleTotal}</p>
+                  <p className="text-xs text-gray-500 mt-1">Adultos: {form.adults} · Menores: {form.minors}</p>
+                  <p className="text-sm text-teal-800">Pasajeros completos: {Math.min(peopleTotal, review.complete)} de {peopleTotal}</p>
                   {stockInfo && (
                     <p className="text-xs text-gray-500 mt-1">
                       Cupo base: {stockInfo.baseCapacity} · Disponible: {stockInfo.available}
@@ -1434,10 +1174,10 @@ export default function AdminReservaForm({
 
                 {computedPricing && (
                   <div className="space-y-1 rounded-2xl border border-gray-100 bg-white/80 p-4">
-                    <p className="text-xs uppercase tracking-wide text-gray-500">Precio</p>
-                    <div className="text-2xl font-bold text-gray-900">
-                      {formatAmountCents(originalPackageAmount, currency)}
-                    </div>
+                    {seats.map(s => <p key={s.id} className="flex justify-between gap-2 text-xs">
+                      <span>Butaca {s.label} · {s.category} · Piso {s.floor}</span>
+                      <span>{s.amount ? `+ ${money(s.amount)}` : 'Incluida'}</span>
+                    </p>)}
                     {!isVendorMode && <div className="mt-4 space-y-2 border-t border-gray-100 pt-3">
                       <Label htmlFor="manual-sale-coupon" className="flex items-center gap-1.5 text-xs font-semibold normal-case tracking-normal text-gray-700"><TicketPercent className="h-3.5 w-3.5 text-[#18878B]" />Cupón de comunidad</Label>
                       <Input id="manual-sale-coupon" value={couponCode} onChange={(event) => setCouponCode(event.target.value.toUpperCase())} placeholder="Ingresá el código" autoComplete="off" className="h-10 uppercase" />
@@ -1445,51 +1185,25 @@ export default function AdminReservaForm({
                       {!couponQuoteLoading && couponQuote && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{couponQuote.discount.nombre} · Cupón {couponQuote.couponCode} validado.</div>}
                       {!couponQuoteLoading && couponQuoteError && <p role="alert" className="text-xs text-rose-700">{couponQuoteError}</p>}
                     </div>}
-                    {(seatCategoryExtraDetails.length > 0 || singlePassengerSurcharge.applies) && (
-                      <div className="mt-3 space-y-1">
-                        {seatCategoryExtraDetails.map((extra) => (
-                          <div key={extra.code} className="text-xs text-gray-600 flex justify-between">
-                            <span>{extra.label}</span>
-                            <span>{formatAmountCents(extra.totalAmount, currency)}</span>
-                          </div>
-                        ))}
-                        {singlePassengerSurcharge.applies && (
-                          <div className="text-xs text-amber-700 flex justify-between">
-                            <span>{singlePassengerSurcharge.label}</span>
-                            <span>+ {formatAmountCents(singlePassengerSurcharge.amount, currency)}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    <div className="mt-3 border-t border-gray-100 pt-3">
-                      {couponQuote && <div className="mb-2 flex justify-between gap-2 text-sm font-semibold text-emerald-800"><span>Descuento {couponQuote.couponCode}</span><span>− {formatAmountCents(couponQuote.discount.montoDescuento, currency)}</span></div>}
-                      <div className="flex justify-between gap-2 text-sm font-bold text-gray-900"><span>Total de la venta</span><span>{formatAmountCents(couponQuote?.totalCents ?? computedPricing.subtotalAmount, currency)}</span></div>
-                    </div>
-                  </div>
-                )}
-
-                {selectedSeatLabels.length > 0 && (
-                  <div className="space-y-1 rounded-2xl border border-gray-100 bg-white/80 p-4">
-                    <p className="text-xs uppercase tracking-wide text-gray-500">Butacas</p>
-                    <div className="text-sm text-gray-900">{selectedSeatLabels.join(', ')}</div>
+                    {breakdown}
                   </div>
                 )}
               </>
             )}
 
-            <div className="space-y-1 rounded-2xl border border-gray-100 bg-white/80 p-4">
-              <p className="text-xs uppercase tracking-wide text-gray-500">Cliente</p>
+            <div className="space-y-1 break-words rounded-2xl border border-gray-100 bg-white/80 p-4">
+              <p className="text-xs uppercase tracking-wide text-gray-500">Titular</p>
               <p className="text-sm font-semibold text-gray-900">
-                {form.customerFirstName || form.customerLastName
-                  ? `${form.customerFirstName} ${form.customerLastName}`.trim()
+                {primary.firstName || primary.lastName
+                  ? `${primary.firstName} ${primary.lastName}`.trim()
                   : 'Sin nombre'}
               </p>
               <p className="text-xs text-gray-500 mt-1">
                 {form.customerEmail || 'Sin email'}
               </p>
-              {form.customerPhone && (
+              {primary.phone && (
                 <p className="text-xs text-gray-500 mt-1">
-                  {form.customerPhone}
+                  {primary.phone}
                 </p>
               )}
             </div>
@@ -1500,6 +1214,8 @@ export default function AdminReservaForm({
                 <p className="text-sm text-gray-900">{attachments.length} archivo{attachments.length > 1 ? 's' : ''} adjunto{attachments.length > 1 ? 's' : ''}</p>
               </div>
             )}
+            <Button form="manual-sale" type="submit" variant="success" disabled={submitting || uploadingFiles || couponQuoteLoading}
+              className="w-full py-6 text-base">{submitting ? 'Guardando reserva…' : 'Reservar'}</Button>
           </CardContent>
         </Card>
       </div>
@@ -1509,6 +1225,7 @@ export default function AdminReservaForm({
         <DialogContent className="flex max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-h-[90dvh] sm:max-w-2xl">
           <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:pl-6">
             <DialogTitle>Seleccionar butacas</DialogTitle>
+            <DialogDescription>{seats.length} de {peopleTotal} seleccionadas · Adicional: {money(seats.reduce((sum, s) => sum + s.amount, 0))}</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 min-w-0 overflow-auto overscroll-contain p-3 sm:p-6">
             {seatLoading && (
@@ -1516,6 +1233,7 @@ export default function AdminReservaForm({
                 <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
               </div>
             )}
+            {!seatLoading && !seatData && <Button type="button" variant="outline" onClick={fetchSeatMap}>Volver a cargar el mapa</Button>}
             {seatData && (
               <SeatMap
                 template={seatData.template}
@@ -1526,6 +1244,9 @@ export default function AdminReservaForm({
                 compact
               />
             )}
+          </div>
+          <div className="flex shrink-0 justify-end border-t p-3">
+            <Button type="button" onClick={() => setSeatDialogOpen(false)}>Listo</Button>
           </div>
         </DialogContent>
       </Dialog>

@@ -36,6 +36,8 @@ import { db } from '@/lib/firebase';
 import { getVendorById, getReferralByCode } from '@/lib/vendors';
 import { computeCommission, nextPayoutStatusForReservationStatus } from '@/lib/referrals';
 import { editPrice } from '@/lib/sales/finance';
+import { checkTravelers, quoteMatches, saleQuote, roomAllocation } from '@/lib/reservas/manual-sale';
+import { vendorHasPackageAccess } from '@/lib/vendorAuth';
 import { buildBaseSeatReservationSeats, getSeatDepartureId, seatIdsFromLabels } from '@/lib/seats/server';
 import {
   normalizeDigits,
@@ -140,7 +142,11 @@ const adminReservaSchema = z.object({
   customerBirthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   couponCode: z.string().trim().min(1).max(40).optional(),
   customerComments: z.string().max(500).optional(),
-  passengerDetails: z.array(travelerSchema).max(49).optional(),
+  passengerDetails: z.array(travelerSchema).min(1).max(50),
+  expectedQuote: z.object({
+    currency: z.string(), base: z.number().int().nonnegative(), extras: z.number().int().nonnegative(),
+    discount: z.number().int().nonnegative(), total: z.number().int().nonnegative(),
+  }).optional(),
   attachments: z.array(attachmentSchema).optional(),
   status: reservationStatusEnum.optional(),
   statusNote: z.string().max(500).optional(),
@@ -172,17 +178,21 @@ const adminReservaSchema = z.object({
       message: 'La fecha de nacimiento es obligatoria.',
     });
   }
-  if (Array.isArray(data.passengerDetails)) {
-    for (let i = 0; i < data.passengerDetails.length; i++) {
-      const traveler = data.passengerDetails[i];
-      if (!traveler.firstName || !traveler.lastName) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['passengerDetails', i, 'firstName'],
-          message: 'El nombre y apellido del pasajero son obligatorios.',
-        });
-      }
-    }
+  if (data.passengerDetails.length !== people) {
+    ctx.addIssue({ code: 'custom', message: 'Completá una ficha por pasajero, incluyendo al titular.' });
+  }
+  const review = checkTravelers(data.passengerDetails, data.customerEmail);
+  const invalid = review.errors.findIndex(e => Object.keys(e).length);
+  if (invalid >= 0) {
+    ctx.addIssue({ code: 'custom', message: `Pasajero ${invalid + 1}: ${Object.values(review.errors[invalid])[0]}` });
+  } else if (total && review.minors !== m) {
+    ctx.addIssue({ code: 'custom', message: 'Las edades no coinciden con las cantidades de adultos y menores.' });
+  }
+  const holder = review.passengers[0];
+  if (holder && (holder.firstName !== data.customerFirstName.trim() || holder.lastName !== data.customerLastName.trim() ||
+      holder.birthDate !== data.customerBirthDate || holder.document !== data.customerDocument?.trim() ||
+      holder.phone !== data.customerPhone?.trim() || holder.country !== data.customerCountry?.trim())) {
+    ctx.addIssue({ code: 'custom', message: 'Los datos del titular deben coincidir con el primer pasajero.' });
   }
 });
 
@@ -231,7 +241,7 @@ const adminUpdateSchema = z.object({
   pickupPoint: z.string().max(120).optional().or(z.literal('')),
   pickupPointTime: z.string().max(20).nullable().optional(),
   selectedSeats: z.array(z.string().min(1).max(20)).max(200).optional(),
-  passengerDetails: z.array(travelerUpdateSchema).max(49).optional(),
+  passengerDetails: z.array(travelerUpdateSchema).max(50).optional(),
 });
 
 function parseDate(value: unknown): string {
@@ -769,7 +779,7 @@ export async function POST(request: Request) {
     const peopleMinors = derivedPeople > 0 ? minors : null;
     const depositPercentAdults = typeof (payload as any).depositPercentAdults === 'number' ? Number((payload as any).depositPercentAdults) : null;
     const depositPercentMinors = typeof (payload as any).depositPercentMinors === 'number' ? Number((payload as any).depositPercentMinors) : null;
-    const allowOverbook = Boolean((payload as any).allowOverbook);
+    const allowOverbook = creatorAuth.kind === 'admin' && Boolean(payload.allowOverbook);
     const effectiveVendorId =
       creatorAuth.kind === 'vendor'
         ? creatorAuth.vendor.id
@@ -778,13 +788,8 @@ export async function POST(request: Request) {
           : undefined;
 
     if (creatorAuth.kind === 'vendor') {
-      const allowedPackages =
-        creatorAuth.vendor.allowedPackages ?? creatorAuth.vendor.allowedExperiences ?? null;
-      if (
-        Array.isArray(allowedPackages) &&
-        allowedPackages.length > 0 &&
-        !allowedPackages.includes(payload.packageId)
-      ) {
+      if (!vendorHasPackageAccess(creatorAuth.vendor, payload.packageId) ||
+          (payload.status && payload.status !== 'reserved') || payload.referralCode || payload.attachments?.length) {
         return NextResponse.json(
           { error: 'No tenés permiso para crear reservas para este paquete.' },
           { status: 403 }
@@ -813,8 +818,11 @@ export async function POST(request: Request) {
       ? resolvePickupPointTime(paquete, pickupPoint, pickupPointTimeRaw || null)
       : null;
     const roomSelection = normalizeRoomSelection((payload as any).roomSelection);
-    const roomType = roomSelection.length
-      ? deriveLegacyRoomTypeFromSelection(roomSelection)
+    if (roomSelection.length === 1 && roomSelection[0].quantity < roomAllocation(roomSelection[0].roomType, people).quantity) {
+      return NextResponse.json({ error: 'La cantidad de habitaciones no alcanza para todos los pasajeros.' }, { status: 400 });
+    }
+    const roomType = roomSelection.length === 1
+      ? roomSelection[0].roomType
       : typeof payload.roomType === 'string' ? payload.roomType : null;
     const roomSelectionMetrics = roomSelection.length
       ? {
@@ -855,6 +863,9 @@ export async function POST(request: Request) {
       : [];
     const seatsEnabled = departureConfig.seatsEnabled;
     const seatLayoutId = departureConfig.seatLayoutId ?? '';
+    if ((!seatsEnabled && selectedSeats.length) || (seatsEnabled && payload.date === 'sin-fecha')) {
+      return NextResponse.json({ error: 'Revisá la salida y las butacas seleccionadas.' }, { status: 400 });
+    }
     if (seatsEnabled) {
       if (!seatLayoutId) {
         return NextResponse.json({ error: 'La salida requiere butacas, pero no tiene plantilla asignada.' }, { status: 400 });
@@ -899,6 +910,10 @@ export async function POST(request: Request) {
     let communityDiscount: any = null;
     let communityRedemptionId = '';
     const manualCouponCode = String(payload.couponCode ?? '').trim().toUpperCase();
+    const priceChanged = () => NextResponse.json({
+      error: 'Cambió la tarifa o el descuento. Revisá la cotización antes de confirmar. No se guardó la venta.',
+    }, { status: 409 });
+    if (payload.expectedQuote && !manualCouponCode && !quoteMatches(payload.expectedQuote, saleQuote(repriced, 0))) return priceChanged();
     if (manualCouponCode) {
       if (creatorAuth.kind !== 'admin') return NextResponse.json({ error: 'Solo administración puede aplicar cupones de comunidad a una venta manual.' }, { status: 403 });
       if (status === 'cancelled') return NextResponse.json({ error: 'No se puede aplicar un cupón al crear una venta cancelada.' }, { status: 400 });
@@ -922,6 +937,7 @@ export async function POST(request: Request) {
         if (!quote.discount || quote.promotion?.kind !== 'coupon') {
           return NextResponse.json({ error: 'El cupón no aplica a esta venta.' }, { status: 400 });
         }
+        if (payload.expectedQuote && !quoteMatches(payload.expectedQuote, saleQuote(repriced, quote.discount.montoDescuento))) return priceChanged();
         const reserved = await reserveCommunityRedemption({
           uid: communityUid,
           couponCode: manualCouponCode,
@@ -939,6 +955,10 @@ export async function POST(request: Request) {
       }
     }
     const communityDiscountAmount = Math.max(0, Number(communityDiscount?.montoDescuento ?? 0));
+    if (payload.expectedQuote && !quoteMatches(payload.expectedQuote, saleQuote(repriced, communityDiscountAmount))) {
+      if (communityRedemptionId) await releaseCommunityRedemption(communityRedemptionId, 'manual_sale_price_changed');
+      return priceChanged();
+    }
     const amountTotal = Math.max(0, repriced.subtotalAmount - communityDiscountAmount);
     const discountedBaseSubtotal = Math.max(0, repriced.baseSubtotalAmount - communityDiscountAmount);
 
@@ -1010,6 +1030,8 @@ export async function POST(request: Request) {
             throw new Error('Plantilla de micro no encontrada.');
           }
           const template = { id: templateSnap.id, ...(templateSnap.data() as any) } as SeatLayoutTemplate;
+          const liveExtras = resolveReservationExtraSelections({ paquete, pickupPoint, selectedSeats, seatLayoutTemplate: template });
+          if (JSON.stringify(liveExtras) !== JSON.stringify(selectedExtras)) throw new Error('Cambió el precio de las butacas. Revisá la selección.');
           const baseSeats = buildBaseSeatReservationSeats(template);
           const departureId = getSeatDepartureId(paquete.id, payload.date);
           const seatResRef = doc(db, 'seatReservations', departureId);
@@ -1135,11 +1157,14 @@ export async function POST(request: Request) {
           customerDocumentNormalized,
           customerBirthDate: payload.customerBirthDate ?? null,
           customerComments: payload.customerComments ?? null,
-          passengerDetails: payload.passengerDetails ?? [],
+          passengerDetails: checkTravelers(payload.passengerDetails).passengers,
           reservationCode,
           attachments: attachments.length ? attachments : [],
           status,
           createdByAdmin: creatorAuth.kind === 'admin',
+          ...(creatorAuth.kind === 'vendor' ? {
+            createdByRole: 'vendor', createdByVendorId: creatorAuth.vendor.id, createdByVendorName: creatorAuth.vendor.name,
+          } : {}),
           pricingSnapshot: buildReservationPricingSnapshot({
             unitAmount: amountTotal > 0 && people > 0 ? Math.round(amountTotal / people) : unitAmount,
             people,
@@ -1237,6 +1262,24 @@ export async function PATCH(request: Request) {
   const reservation = await getReservaById(payload.reservationId);
   if (!reservation) {
     return NextResponse.json({ error: 'Reserva no encontrada' }, { status: 404 });
+  }
+
+  if (payload.passengerDetails) {
+    const group = checkTravelers(payload.passengerDetails);
+    const invalid = group.errors.findIndex(e => Object.keys(e).length);
+    if (invalid >= 0) return NextResponse.json({
+      error: `Pasajero ${invalid + 1}: ${Object.values(group.errors[invalid])[0]}`,
+    }, { status: 400 });
+    const people = payload.people ?? reservation.people;
+    if (group.passengers.length !== people) {
+      return NextResponse.json({ error: 'Completá una ficha por pasajero.' }, { status: 400 });
+    }
+    const first = group.passengers[0];
+    Object.assign(payload, {
+      passengerDetails: group.passengers, customerFirstName: first.firstName, customerLastName: first.lastName,
+      customerDocument: first.document, customerPhone: first.phone, customerCountry: first.country,
+      customerBirthDate: first.birthDate,
+    });
   }
 
   try {
