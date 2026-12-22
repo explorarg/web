@@ -69,7 +69,9 @@ import {
   ventaStatusLabel,
 } from '@/lib/sales/status';
 import { getReservationOfficialBaseAmount } from '@/lib/reservas/pricing';
-import { getReservationExtraTotalAmount, getSinglePassengerSurchargeSummary, isSinglePassengerSurchargeExtra } from '@/lib/packages/resolve-departure';
+import { getAdministrativeFeeExtraSelection, isSinglePassengerSurchargeExtra } from '@/lib/packages/resolve-departure';
+import { editPrice, ledger } from '@/lib/sales/finance';
+import SaleFinance from '@/components/admin/SaleFinance';
 import SinglePassengerSurchargeBreakdown from '@/components/pricing/SinglePassengerSurchargeBreakdown';
 
 const reservationStatusOptions: { value: ReservationStatus; label: string }[] = [
@@ -312,6 +314,7 @@ export default function ReservaDetailPage() {
   const [removingAttachmentIds, setRemovingAttachmentIds] = useState<string[]>([]);
   const [payments, setPayments] = useState<ReservaPaymentEvent[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [paymentsError, setPaymentsError] = useState(false);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [vendorId, setVendorId] = useState<string>('');
   const [referralLinks, setReferralLinks] = useState<ReferralLink[]>([]);
@@ -775,9 +778,12 @@ export default function ReservaDetailPage() {
       setStatus(data.status);
       setAttachments(data.attachments ?? []);
       setPaymentsLoading(true);
-      const pay = await getReservaPayments(params.id, { limit: 50 });
+      const pay = await getReservaPayments(params.id, { limit: 0 });
       setPayments(pay);
+      setPaymentsError(false);
     } catch (error) {
+      setPaymentsError(true);
+      setPayments([]);
       console.error('Error cargando venta:', error);
       toast.error('No pudimos cargar la venta');
     } finally {
@@ -787,10 +793,6 @@ export default function ReservaDetailPage() {
   }, [params.id, router]);
 
   const ventaStatuses = useMemo(() => (reserva ? buildVentaStatuses(reserva) : null), [reserva]);
-  const paymentsCurrency = useMemo(() => {
-    const first = payments.find((p) => typeof p.currency === 'string' && p.currency.trim());
-    return String(first?.currency ?? reserva?.currency ?? 'ars');
-  }, [payments, reserva?.currency]);
   const referralLinksForReservation = useMemo(() => {
     const packageId = String(reserva?.packageId ?? reserva?.experienceId ?? '').trim();
     if (!packageId) return referralLinks;
@@ -799,22 +801,6 @@ export default function ReservaDetailPage() {
       return !linkPackageId || linkPackageId === packageId;
     });
   }, [referralLinks, reserva?.experienceId, reserva?.packageId]);
-  const paymentSummary = useMemo(() => {
-    const baseTotal = Number(reserva?.amountTotal ?? 0);
-    let totalPaid = 0;
-    let totalAdjustments = 0;
-    for (const payment of payments) {
-      const movementType = normalizePaymentMovementType(payment);
-      const amount = Math.max(0, Number(payment.amount ?? 0));
-      if (movementType === 'payment') totalPaid += amount;
-      if (movementType === 'refund') totalPaid -= amount;
-      if (movementType === 'extra' || movementType === 'adjustment') totalAdjustments += amount;
-      if (movementType === 'discount') totalAdjustments -= amount;
-    }
-    const billedTotal = Math.max(0, baseTotal + totalAdjustments);
-    const balance = billedTotal - totalPaid;
-    return { baseTotal, totalAdjustments, billedTotal, totalPaid, balance };
-  }, [payments, reserva?.amountTotal]);
   const reservaRoomTypeOptions = useMemo(() => {
     const currentRoomType = String((reserva as any)?.roomType ?? '').trim();
     const options = getPackageRoomTypeOptions(reservationPackage).map((option) => ({
@@ -1483,68 +1469,21 @@ export default function ReservaDetailPage() {
   const paymentRows = payments
     .slice()
     .sort((a, b) => toTimestampMs(b.occurredAt ?? b.createdAt) - toTimestampMs(a.occurredAt ?? a.createdAt));
-  const baseSubtotalAmount =
-    typeof reserva.pricingBaseUnitAmount === 'number' &&
-    Number.isFinite(reserva.pricingBaseUnitAmount) &&
-    reserva.pricingBaseUnitAmount > 0 &&
-    Number(reserva.people) > 0
-      ? Math.round(reserva.pricingBaseUnitAmount) * Math.max(1, Number(reserva.people) || 1)
-      : Math.max(
-          0,
-          Number(reserva.amountTotal ?? 0) -
-            selectedExtras.reduce(
-              (sum: number, extra: any) =>
-                sum + getReservationExtraTotalAmount(extra, Math.max(1, Number(reserva.people) || 1)),
-              0
-            )
-        );
-
-  const editedPeopleCount = (() => {
-    const val = Number(editForm.peopleTotal);
-    return Number.isFinite(val) && val >= 1 ? val : Math.max(1, Number(reserva.people) || 1);
-  })();
-
-  const singlePassengerSurcharge = getSinglePassengerSurchargeSummary({
-    people: Math.max(1, Number(reserva.people) || 1),
-    baseSubtotalAmount,
-    selectedExtras: selectedExtras as any,
-  });
-
-  const editedSinglePassengerSurcharge = getSinglePassengerSurchargeSummary({
-    people: editedPeopleCount,
-    baseSubtotalAmount,
-    selectedExtras: selectedExtras as any,
-  });
-
-  const editedPaymentSummary = (() => {
-    const originalPeople = Math.max(1, Number(reserva.people) || 1);
-    const originalSurcharge = singlePassengerSurcharge.amount;
-    const otherExtrasTotal = selectedExtras
-      .filter((item: any) => !isSinglePassengerSurchargeExtra(item))
-      .reduce(
-        (sum: number, extra: any) => sum + getReservationExtraTotalAmount(extra, originalPeople),
-        0
-      );
-    const editedBase =
-      typeof reserva.pricingBaseUnitAmount === 'number' &&
-      Number.isFinite(reserva.pricingBaseUnitAmount) &&
-      reserva.pricingBaseUnitAmount > 0
-        ? Math.round(reserva.pricingBaseUnitAmount) * editedPeopleCount
-        : Math.round((baseSubtotalAmount * editedPeopleCount) / originalPeople);
-    const editedBaseTotal = editedBase + otherExtrasTotal + editedSinglePassengerSurcharge.amount;
-    const editedBilledTotal = Math.max(0, editedBaseTotal + paymentSummary.totalAdjustments);
-    const editedBalance = editedBilledTotal - paymentSummary.totalPaid;
-    return {
-      baseTotal: editedBaseTotal,
-      totalAdjustments: paymentSummary.totalAdjustments,
-      billedTotal: editedBilledTotal,
-      totalPaid: paymentSummary.totalPaid,
-      balance: editedBalance,
-    };
-  })();
-
-  const effectivePaymentSummary = showEditSection ? editedPaymentSummary : paymentSummary;
-  const effectiveSurcharge = showEditSection ? editedSinglePassengerSurcharge : singlePassengerSurcharge;
+  let preview = null;
+  let financeError = paymentsLoading ? 'Cargando movimientos…' : paymentsError ? 'No se pudo verificar el saldo. Volvé a cargar la venta.' : '';
+  if (showEditSection) {
+    try {
+      preview = editPrice(reserva, {
+        people: Math.floor(Number(editForm.peopleTotal)) || reserva.people,
+        seats: editForm.selectedSeats.filter(s => s.trim()), pickup: editForm.pickupPoint,
+      }, reservationPackage, seatData?.template);
+    } catch (error) {
+      financeError = error instanceof Error ? error.message : 'No se pudo calcular la edición.';
+    }
+  }
+  const effectiveSale = preview ? { ...reserva, ...preview } : reserva;
+  const effectivePaymentSummary = ledger(effectiveSale.amountTotal, paymentRows, reserva.currency);
+  const editedSinglePassengerSurcharge = effectiveSale.selectedExtras?.find(isSinglePassengerSurchargeExtra);
   const referralCommissionBaseAmount = reserva.referredBy
     ? getReservationOfficialBaseAmount({
       pricingBaseUnitAmount: reserva.pricingBaseUnitAmount,
@@ -1594,7 +1533,7 @@ export default function ReservaDetailPage() {
                       <Badge variant={statusBadgeVariant[statusLabel]} className="text-[11px] capitalize">
                         {ventaStatuses?.commercialStatusLabel ?? ventaStatusLabel(statusLabel)}
                       </Badge>
-                      {effectivePaymentSummary.balance > 0 ? (
+                      {financeError ? <Badge variant="outline">Saldo sin verificar</Badge> : effectivePaymentSummary.balance > 0 ? (
                         <Badge variant="outline" className="border-amber-200 bg-amber-50/80 text-[11px] font-medium text-amber-700">
                           {formatAmount(effectivePaymentSummary.balance, reserva.currency)} pendiente
                         </Badge>
@@ -1817,7 +1756,7 @@ export default function ReservaDetailPage() {
                   ) : null}
 
                   {/* Surcharge individual */}
-                  {editedSinglePassengerSurcharge.applies ? (
+                  {editedSinglePassengerSurcharge ? (
                     <SinglePassengerSurchargeBreakdown
                       label={editedSinglePassengerSurcharge.label}
                       amountLabel={formatAmount(editedSinglePassengerSurcharge.amount, reserva.currency)}
@@ -2686,12 +2625,13 @@ export default function ReservaDetailPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="!px-3 sm:!px-4">
-                  {paymentsLoading ? <div className="space-y-2"><div className="h-12 animate-pulse rounded-xl bg-gray-100" /><div className="h-12 animate-pulse rounded-xl bg-gray-100" /></div> : paymentRows.length === 0 ? <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-xs text-gray-500">No hay movimientos registrados para esta venta.</p> : (
+                  {paymentsError ? <p role="alert">No se pudieron cargar los movimientos.</p> : paymentsLoading ? <div className="space-y-2"><div className="h-12 animate-pulse rounded-xl bg-gray-100" /><div className="h-12 animate-pulse rounded-xl bg-gray-100" /></div> : paymentRows.length === 0 ? <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-xs text-gray-500">No hay movimientos registrados para esta venta.</p> : (
                     <div className="space-y-2.5">
                       {paymentRows.map((payment) => {
                         const movementType = normalizePaymentMovementType(payment);
                         const reducesBalance = movementType === 'payment' || movementType === 'discount';
                         return <div key={payment.id} className="rounded-xl border border-black/5 bg-white p-3">
+                          {effectivePaymentSummary.excludedMovements.has(payment) && <p className="text-xs text-amber-800">Excluido del saldo</p>}
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0"><p className="text-[13px] font-semibold text-gray-900">{paymentMovementLabels[movementType]}</p><p className="mt-0.5 break-words text-[11px] text-gray-500">{payment.message || 'Sin detalle'}{payment.reference ? ` · Ref. ${payment.reference}` : ''}</p><p className="mt-1 text-[10px] text-gray-500">{paymentDateLabel(payment)} · {paymentMethodLabel(payment.method)} · {String(payment.status || 'registrado')}{payment.source !== 'manual' ? ' · automático' : ''}</p></div>
                             <div className="shrink-0 text-right"><p className={cn('text-sm font-bold', reducesBalance ? 'text-emerald-700' : 'text-rose-700')}>{reducesBalance ? '-' : '+'}{formatAmount(Number(payment.amount ?? 0), String(payment.currency ?? reserva.currency))}</p>{payment.source === 'manual' ? <div className="mt-1 flex justify-end gap-1"><Button type="button" size="icon" variant="ghost" className="h-7 w-7 text-gray-500 hover:text-[#0E7980]" onClick={() => openPaymentEditor(payment)} title="Editar movimiento" aria-label="Editar movimiento"><Pencil className="h-3.5 w-3.5" /></Button><Button type="button" size="icon" variant="destructive" className="h-7 w-7 bg-rose-600 p-0 hover:bg-rose-700" onClick={() => setPaymentPendingDeletion(payment)} title="Eliminar movimiento" aria-label="Eliminar movimiento"><Trash2 className="h-3.5 w-3.5" /></Button></div> : null}</div>
@@ -2808,91 +2748,14 @@ export default function ReservaDetailPage() {
             {/* ============= COLUMNA DERECHA sticky: FINANZAS ============= */}
             <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
               {/* Resumen financiero */}
-              <Card className="!py-3 border-2 border-[#DCEAF7] bg-gradient-to-br from-white via-white to-[#F4FAFF]">
-                <CardHeader className="!px-3 sm:!px-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
-                    <CardTitle className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0E7980]">
-                      Cobranza
-                    </CardTitle>
-                    <CardDescription className="text-xs text-gray-500 !mt-1">Resumen financiero de la venta</CardDescription>
-                  </div>
-                  <Badge
-                    variant={
-                      effectivePaymentSummary.balance > 0
-                        ? 'outline'
-                        : effectivePaymentSummary.balance < 0
-                          ? 'secondary'
-                          : 'default'
-                    }
-                    className={
-                      effectivePaymentSummary.balance > 0
-                        ? 'border-amber-200 bg-amber-50 text-amber-700'
-                        : undefined
-                    }
-                  >
-                    {effectivePaymentSummary.balance > 0
-                      ? 'Saldo pendiente'
-                      : effectivePaymentSummary.balance < 0
-                        ? 'Saldo a favor'
-                        : 'Saldo conciliado'}
-                  </Badge>
-                </CardHeader>
-                <CardContent className="!px-3 sm:!px-4 space-y-2">
-                  {/* Cifra principal */}
-                  <div className="rounded-xl bg-gradient-to-br from-[#0E7980] to-[#1D6FA3] p-3 text-white shadow-[0_8px_24px_rgba(29,111,163,0.25)]">
-                    <p className="text-[10px] uppercase tracking-widest text-white/70">Saldo actual</p>
-                    <p className="mt-1 text-lg font-bold leading-tight">
-                      {effectivePaymentSummary.balance > 0
-                        ? `${formatAmount(effectivePaymentSummary.balance, reserva.currency)} pendiente`
-                        : effectivePaymentSummary.balance < 0
-                          ? `${formatAmount(Math.abs(effectivePaymentSummary.balance), reserva.currency)} a favor`
-                          : 'Sin saldo pendiente'}
-                    </p>
-                    <div className="mt-1.5 grid grid-cols-2 gap-2 text-[11px] leading-4 text-white/80">
-                      <div>
-                        <p className="text-white/70 text-[10px] uppercase tracking-widest">Cobrado</p>
-                        <p className="font-semibold text-white mt-0.5">{formatAmount(paymentSummary.totalPaid, paymentsCurrency)}</p>
-                      </div>
-                      <div>
-                        <p className="text-white/70 text-[10px] uppercase tracking-widest">A cobrar</p>
-                        <p className="font-semibold text-white mt-0.5">{formatAmount(effectivePaymentSummary.billedTotal, reserva.currency)}</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Breakdown 4 stats */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-xl bg-gray-50/80 p-2 ring-1 ring-gray-100">
-                      <p className="text-[10px] uppercase tracking-widest text-gray-500">Venta base</p>
-                      <p className="mt-0.5 text-[13px] font-semibold leading-5 text-gray-900">
-                        {formatAmount(effectivePaymentSummary.baseTotal, reserva.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-gray-50/80 p-2 ring-1 ring-gray-100">
-                      <p className="text-[10px] uppercase tracking-widest text-gray-500">Ajustes</p>
-                      <p className="mt-0.5 text-[13px] font-semibold leading-5 text-gray-900">
-                        {paymentSummary.totalAdjustments === 0
-                          ? 'Sin cambios'
-                          : `${paymentSummary.totalAdjustments > 0 ? '+' : '-'}${formatAmount(Math.abs(paymentSummary.totalAdjustments), reserva.currency)}`}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-gray-50/80 p-2 ring-1 ring-gray-100">
-                       <p className="text-[10px] uppercase tracking-widest text-gray-500">Recargo</p>
-                       <p className="mt-0.5 text-[13px] font-semibold leading-5 text-gray-900">
-                         {effectiveSurcharge.applies
-                           ? formatAmount(effectiveSurcharge.amount, reserva.currency)
-                           : 'No aplica'}
-                       </p>
-                    </div>
-                    <div className="rounded-xl bg-gradient-to-br from-[#E8F7F8] to-[#E1F3F9] p-2 ring-1 ring-[#C8EAED]">
-                      <p className="text-[10px] uppercase tracking-widest text-[#0E7980]/80">Total facturado</p>
-                      <p className="mt-0.5 text-[13px] font-semibold leading-5 text-[#083C48]">
-                        {formatAmount(effectivePaymentSummary.billedTotal, reserva.currency)}
-                      </p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+              <SaleFinance
+                sale={effectiveSale}
+                summary={effectivePaymentSummary}
+                money={value => formatAmount(value, reserva.currency)}
+                fee={reservationPackage ? getAdministrativeFeeExtraSelection(reservationPackage)?.amount ?? 0 : undefined}
+                preview={Boolean(preview)}
+                error={financeError}
+              />
 
               {/* Canal comercial / vendedor */}
               <Card className="!py-3">
@@ -3081,7 +2944,7 @@ export default function ReservaDetailPage() {
                     </div>
                   </CardHeader>
                   <CardContent className="!px-3 sm:!px-4">
-                    {paymentsLoading ? (
+                    {paymentsError ? <p role="alert">No se pudieron cargar los movimientos.</p> : paymentsLoading ? (
                       <div className="mt-1 space-y-2">
                         <div className="h-12 w-full animate-pulse rounded-xl bg-gray-100" />
                         <div className="h-12 w-full animate-pulse rounded-xl bg-gray-100" />
@@ -3143,6 +3006,7 @@ export default function ReservaDetailPage() {
                                   <div className="min-w-0">
                                     <p className="text-[13px] font-semibold leading-5 text-gray-900">
                                       {paymentMovementLabels[displayMovementType]}
+                                      {effectivePaymentSummary.excludedMovements.has(payment) && ' · Excluido del saldo'}
                                     </p>
                                     <p className="mt-0.5 break-words text-[11px] leading-4 text-gray-500">
                                       {payment.message || 'Sin detalle'}

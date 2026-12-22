@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { matchSale, saleIndex } from '@/lib/sales/search';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
@@ -24,7 +25,7 @@ import {
 } from 'lucide-react';
 
 import type { ReservationAttachmentInput } from '@/lib/reservas';
-import { getPaquetes } from '@/lib/paquetes';
+import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { useAuth } from '@/hooks/useAuth';
 
 import type { Reservation, ReservationStatus, ReservationAttachment } from '@/components/landing-reserva/types';
@@ -233,7 +234,7 @@ type SaleRow =
       paymentMethod: 'mercadopago' | 'admin';
       amountTotal: number;
       people: number;
-      searchIndex: string;
+      searchIndex: ReturnType<typeof saleIndex>;
       reservation: Reservation;
     }
   | {
@@ -246,7 +247,7 @@ type SaleRow =
       paymentMethod: 'mercadopago';
       amountTotal: number;
       people: number;
-      searchIndex: string;
+      searchIndex: ReturnType<typeof saleIndex>;
       order: Order;
     };
 
@@ -315,21 +316,22 @@ export default function ReservasPage() {
     try {
       if (!opts?.keepLoading) setLoading(true);
       const token = await user.getIdToken();
-      const [salesResponse, paquetesData] = await Promise.all([
-        fetch('/api/admin/ventas', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          cache: 'no-store',
-        }),
-        getPaquetes(),
-      ]);
-      const salesPayload = await salesResponse.json().catch(() => null);
-      if (!salesResponse.ok) {
-        throw new Error(salesPayload?.error ?? 'No se pudieron cargar las ventas');
+      const reservasData: Reservation[] = [];
+      const ordersData: Order[] = [];
+      async function loadHistory() {
+        let cursor = '';
+        do {
+          const response = await fetch(`/api/admin/ventas${cursor}`, {
+            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+          });
+          const page = await response.json();
+          if (!response.ok) throw new Error(page.error ?? 'No se pudieron cargar las ventas');
+          reservasData.push(...page.reservas);
+          ordersData.push(...page.orders);
+          cursor = page.next ? `?${new URLSearchParams(page.next)}` : '';
+        } while (cursor);
       }
-      const reservasData = Array.isArray(salesPayload?.reservas) ? salesPayload.reservas : [];
-      const ordersData = Array.isArray(salesPayload?.orders) ? salesPayload.orders : [];
+      const [paquetesData] = await Promise.all([getAllPaquetesAdmin(), loadHistory()]);
       setReservas(reservasData);
       setOrders(ordersData);
       setPaquetes(paquetesData);
@@ -353,6 +355,7 @@ export default function ReservasPage() {
   }, [searchInput]);
 
   const ventas = useMemo<SaleRow[]>(() => {
+    const destinations = new Map(paquetes.map(p => [p.id, p.destino]));
     const reservationRows: SaleRow[] = reservas.map((reservation) => ({
       kind: 'reservation',
       id: reservation.id,
@@ -363,17 +366,7 @@ export default function ReservasPage() {
       paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
       amountTotal: reservation.amountTotal ?? 0,
       people: reservation.people ?? 0,
-      searchIndex: [
-        reservation.id,
-        reservation.customerName,
-        reservation.customerEmail,
-        reservation.experienceTitle,
-        reservation.mercadoPagoPaymentId,
-        reservation.referredBy?.vendorName,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase(),
+      searchIndex: saleIndex(reservation, destinations.get(reservation.packageId ?? reservation.experienceId)),
       reservation,
     }));
 
@@ -391,25 +384,13 @@ export default function ReservasPage() {
           paymentMethod: 'mercadopago',
           amountTotal: order.amountTotal ?? 0,
           people: firstItem?.people ?? order.items?.reduce((sum, item) => sum + (item.people ?? 0), 0) ?? 0,
-          searchIndex: [
-            order.id,
-            order.customer?.name,
-            order.customer?.email,
-            order.payment?.paymentId,
-            order.payment?.externalReference,
-            firstItem?.packageTitle,
-            firstItem?.holdId,
-            ...(firstItem?.selectedSeats ?? []),
-          ]
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase(),
+          searchIndex: saleIndex(order, destinations.get(firstItem?.packageId ?? '')),
           order,
         };
       });
 
     return [...reservationRows, ...orderRows].sort((a, b) => b.sortAt - a.sortAt);
-  }, [orders, reservas]);
+  }, [orders, reservas, paquetes]);
 
   const ventasFiltradas = useMemo(() => {
     let list = ventas;
@@ -426,8 +407,10 @@ export default function ReservasPage() {
       list = list.filter((sale) => sale.paymentMethod === paymentMethodFilter);
     }
     if (searchTerm.trim()) {
-      const q = searchTerm.toLowerCase().trim();
-      list = list.filter((sale) => sale.searchIndex.includes(q));
+      return list.map(sale => ({ sale, match: matchSale(sale.searchIndex, searchTerm) }))
+        .filter(row => row.match)
+        .sort((a, b) => b.match!.score - a.match!.score)
+        .map(row => row.sale);
     }
     return list;
   }, [ventas, filterPackageId, filterDate, statusFilters, paymentMethodFilter, searchTerm]);
@@ -700,7 +683,7 @@ export default function ReservasPage() {
       }
       params.set('statuses', statusFilters.join(','));
       if (paymentMethodFilter !== 'all') params.set('paymentMethod', paymentMethodFilter);
-      if (searchTerm.trim()) params.set('searchTerm', searchTerm.trim());
+      if (searchInput.trim()) params.set('searchTerm', searchInput.trim());
 
       const response = await fetch(`/api/admin/reservas/export?${params.toString()}`, {
         headers: {
@@ -911,7 +894,8 @@ export default function ReservasPage() {
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                 <Input
                   type="text"
-                  placeholder="Buscar por nombre, email, paquete o ID..."
+                  placeholder="N.º de reserva, pasajero, DNI, teléfono, destino…"
+                  aria-label="Buscar ventas"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   className="pl-10"
@@ -921,6 +905,7 @@ export default function ReservasPage() {
                     variant="ghost"
                     size="icon-sm"
                     className="absolute right-2 top-1/2 -translate-y-1/2"
+                    aria-label="Limpiar búsqueda"
                     onClick={() => {
                       setSearchInput('');
                       setSearchTerm('');
@@ -1002,6 +987,9 @@ export default function ReservasPage() {
                 </Button>
               ))}
             </div>
+            {searchTerm.trim() && <p role="status" className="text-sm text-teal-800">
+              {ventasFiltradas.length} resultados con los filtros actuales
+            </p>}
           </section>
 
           <section className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
@@ -1019,11 +1007,13 @@ export default function ReservasPage() {
                 {ventasPaginadas.length === 0 ? (
                   <TableRow className="border-black/5">
                     <TableCell colSpan={5} className="px-4 py-10 text-center text-gray-500">
-                      No hay ventas para mostrar
+                      {searchTerm.trim() ? 'Sin coincidencias. Revisá el número o los filtros de estado, fecha y paquete.' : 'No hay ventas para mostrar'}
                     </TableCell>
                   </TableRow>
                 ) : (
                   ventasPaginadas.map((sale) => {
+                    const reason = searchTerm.trim() && matchSale(sale.searchIndex, searchTerm)?.reason;
+                    const matchLabel = reason && <mark className="block w-fit max-w-72 whitespace-normal break-words rounded bg-teal-50 px-1 text-xs text-teal-900">{reason}</mark>;
                     if (sale.kind === 'order') {
                       const order = sale.order;
                       const firstItem = order.items?.[0];
@@ -1033,8 +1023,9 @@ export default function ReservasPage() {
                           <TableCell className="px-4">
                             <div className="min-w-0">
                               <div className="font-semibold text-gray-900 truncate max-w-[320px]">
-                                {firstItem?.packageTitle || 'Orden sin paquete'}
-                              </div>
+                                  {firstItem?.packageTitle || 'Orden sin paquete'}
+                                </div>
+                                {matchLabel}
                               <div className="mt-1 flex flex-wrap items-center gap-2">
                                 <Badge variant="outline" className="text-[11px]">
                                   {paymentMethodLabel('mercadopago')}
@@ -1143,6 +1134,7 @@ export default function ReservasPage() {
                                 {(r as any).reservationCode ? String((r as any).reservationCode) : r.id}
                               </span>
                             </div>
+                            {matchLabel}
                           </div>
                         </TableCell>
 

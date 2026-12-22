@@ -201,6 +201,9 @@ export type Reservation = {
   currency: string;
   paymentMethod: ReservationPaymentMethod;
   pricingMode?: 'fixed' | 'percent' | null;
+  originalBaseSubtotalAmount?: number | null;
+  communityDiscountAmount?: number | null;
+  communityPromotionCode?: string | null;
   pricingBaseUnitAmount?: number | null;
   unitAmountAdults?: number | null;
   unitAmountMinors?: number | null;

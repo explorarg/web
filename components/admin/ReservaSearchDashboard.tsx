@@ -15,6 +15,7 @@ import { MailCheck } from 'lucide-react';
 type ResultItem = {
   id: string;
   reservationCode?: string;
+  match?: { reason: string };
   customerName: string;
   customerEmail: string;
   status: string;
@@ -66,8 +67,8 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
   const search = async () => {
     if (!user) return;
     const queryText = q.trim();
-    if (queryText.length < 2) {
-      toast.error('Ingresá al menos 2 caracteres');
+    if (!queryText) {
+      toast.error('Ingresá un número de reserva o un dato de la venta');
       return;
     }
     setLoading(true);
@@ -152,7 +153,9 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1">
               <Label>Búsqueda</Label>
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Código, id, orderId, email, nombre, DNI, teléfono, MP paymentId" />
+              <Input type="search" maxLength={120} value={q} onChange={(e) => setQ(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && !loading) void search(); }}
+                placeholder="Reserva, pasajero, DNI, teléfono, destino o ID" />
             </div>
             <div className="space-y-1">
               <Label>Butaca (opcional)</Label>
@@ -227,6 +230,7 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
           <CardTitle className="text-base font-semibold text-gray-900">Resultados</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <p role="status" className="text-sm text-teal-800">{items.length} resultados</p>
           {items.length === 0 ? (
             <div className="text-sm text-gray-600">Sin resultados.</div>
           ) : (
@@ -250,7 +254,9 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
                 <tbody className="divide-y divide-gray-100">
                   {items.map((r) => (
                     <tr key={r.id} className="align-top">
-                      <td className="py-3 pr-4 font-mono text-xs text-gray-900">{r.reservationCode || r.id.slice(0, 8)}</td>
+                      <td className="py-3 pr-4 font-mono text-xs text-gray-900">{r.reservationCode || r.id.slice(0, 8)}
+                        {r.match && <mark className="block rounded bg-teal-50 text-teal-900">{r.match.reason}</mark>}
+                      </td>
                       <td className="py-3 pr-4">
                         <div className="font-semibold text-gray-900">{r.customerName || '—'}</div>
                         <div className="text-xs text-gray-500">{r.customerEmail || '—'}</div>

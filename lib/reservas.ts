@@ -313,8 +313,7 @@ export async function getReservaPayments(reservationId: string, options: { limit
     firestoreOrderBy('createdAt', 'desc'),
     firestoreLimit(lim)
   );
-  const snapshot = await getDocs(q).catch(() => null);
-  if (!snapshot) return [];
+  const snapshot = await getDocs(options.limit === 0 ? collection(db, COLLECTION, reservationId, 'payments') : q);
   return snapshot.docs.map((d) => serializeFirestoreData<ReservaPaymentEvent>({ id: d.id, ...d.data() }));
 }
 

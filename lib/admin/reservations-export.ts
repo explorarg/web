@@ -1,4 +1,6 @@
 import { FieldPath } from 'firebase-admin/firestore';
+import { matchSale, saleIndex } from '@/lib/sales/search';
+import { ledger, priceDetail } from '@/lib/sales/finance';
 
 import type {
   Reservation,
@@ -31,7 +33,6 @@ type ReservationExportEntity = Reservation & {
   reservationCode?: string | null;
 };
 
-type PaymentMovementType = 'payment' | 'extra' | 'discount' | 'refund' | 'adjustment';
 
 type PaymentSummary = {
   baseTotal: number;
@@ -217,7 +218,8 @@ function dateBetween(dateIso: string, fromIso: string, toIso: string): boolean {
 function matchesFilters(
   reservation: ReservationExportEntity,
   filters: ReservationExportFilters,
-  checkOutDate: string
+  checkOutDate: string,
+  destination?: string
 ): boolean {
   if (filters.packageId && getNormalizedReservationPackageId(reservation) !== filters.packageId) {
     return false;
@@ -231,7 +233,7 @@ function matchesFilters(
   if (filters.paymentMethod !== 'all' && normalizeReservationPaymentMethod(reservation) !== filters.paymentMethod) {
     return false;
   }
-  if (filters.searchTerm && !buildReservationSearchIndex(reservation).includes(filters.searchTerm)) {
+  if (filters.searchTerm && !matchSale(saleIndex(reservation, destination), filters.searchTerm)) {
     return false;
   }
 
@@ -251,37 +253,13 @@ function resolveCheckOutDate(paquete: Paquete | null | undefined, checkInDate: s
   return match?.fechaVuelta && /^\d{4}-\d{2}-\d{2}$/.test(match.fechaVuelta) ? match.fechaVuelta : '';
 }
 
-function normalizePaymentMovementType(payment: Record<string, unknown>): PaymentMovementType {
-  const value = normalizeString(payment.movementType).toLowerCase();
-  if (value === 'extra' || value === 'discount' || value === 'refund' || value === 'adjustment') return value;
-  return 'payment';
-}
-
 export function summarizeReservationPayments(
   baseTotal: number,
-  payments: Array<Record<string, unknown>>
+  payments: Array<Record<string, unknown>>,
+  currency?: string
 ): PaymentSummary {
-  let totalPaid = 0;
-  let totalAdjustments = 0;
-
-  for (const payment of payments) {
-    const movementType = normalizePaymentMovementType(payment);
-    const amount = Math.max(0, Number(payment.amount ?? 0));
-    if (movementType === 'payment') totalPaid += amount;
-    if (movementType === 'refund') totalPaid -= amount;
-    if (movementType === 'extra' || movementType === 'adjustment') totalAdjustments += amount;
-    if (movementType === 'discount') totalAdjustments -= amount;
-  }
-
-  const billedTotal = Math.max(0, Math.round(baseTotal + totalAdjustments));
-  const balance = billedTotal - totalPaid;
-  return {
-    baseTotal: Math.max(0, Math.round(baseTotal)),
-    totalAdjustments,
-    billedTotal,
-    totalPaid: Math.max(0, Math.round(totalPaid)),
-    balance: Math.round(balance),
-  };
+  const { totalPaid, totalAdjustments, billedTotal, balance } = ledger(baseTotal, payments, currency);
+  return { baseTotal, totalPaid, totalAdjustments, billedTotal, balance };
 }
 
 function resolveSeatType(selectedExtras: ReservationExtraSelection[] | null | undefined, selectedSeats: string[]): string {
@@ -389,12 +367,8 @@ function buildExportRow(input: {
   const adults = inferAdultCount(reservation);
   const minors = inferMinorCount(reservation);
   const peopleTotal = Math.max(0, Number(reservation.people ?? adults + minors) || 0);
-  const packageBaseAmount =
-    typeof reservation.pricingBaseUnitAmount === 'number' && reservation.pricingBaseUnitAmount > 0
-      ? reservation.pricingBaseUnitAmount * Math.max(1, peopleTotal)
-      : typeof reservation.baseSubtotalAmount === 'number' && reservation.baseSubtotalAmount > 0
-        ? reservation.baseSubtotalAmount
-        : Math.max(0, Number(reservation.amountTotal ?? 0) - Number(reservation.extrasTotalAmount ?? 0));
+  const detail = priceDetail(reservation);
+  const packageBaseAmount = detail.gross ?? Math.max(0, reservation.amountTotal - detail.extrasTotal);
 
   const anyRes = reservation as unknown as Record<string, unknown>;
   const numeroReserva = normalizeString(reservation.reservationCode || reservation.id);
@@ -587,7 +561,7 @@ async function fetchReservationsMatchingFilters(filters: ReservationExportFilter
         const reservation = { id: docSnap.id, ...(docSnap.data() as Omit<ReservationExportEntity, 'id'>) };
         const paquete = packageMap.get(getNormalizedReservationPackageId(reservation));
         const checkOutDate = resolveCheckOutDate(paquete, formatDateOnly(reservation.date));
-        if (matchesFilters(reservation, filters, checkOutDate)) {
+        if (matchesFilters(reservation, filters, checkOutDate, paquete?.destino)) {
           matched.push(reservation);
         }
       });
@@ -626,7 +600,7 @@ async function fetchReservationsMatchingFilters(filters: ReservationExportFilter
       const reservation = { id: docSnap.id, ...(docSnap.data() as Omit<ReservationExportEntity, 'id'>) };
       const paquete = packageMap.get(getNormalizedReservationPackageId(reservation));
       const checkOutDate = resolveCheckOutDate(paquete, formatDateOnly(reservation.date));
-      if (matchesFilters(reservation, filters, checkOutDate)) {
+      if (matchesFilters(reservation, filters, checkOutDate, paquete?.destino)) {
         matched.push(reservation);
       }
     });
@@ -672,7 +646,7 @@ async function fetchPaymentSummaryMap(reservationIds: string[]) {
       );
     }
 
-    lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+    lastDocId = snapshot.docs[snapshot.docs.length - 1].ref.path;
     if (snapshot.size < PAGE_SIZE) break;
   }
 
@@ -704,7 +678,7 @@ export async function exportReservationsCsv(filters: ReservationExportFilters): 
   const rows = reservations.map((reservation) => {
     const paquete = packageMap.get(getNormalizedReservationPackageId(reservation));
     const payments = paymentSummaryByReservation.get(reservation.id) ?? [];
-    const paymentSummary = summarizeReservationPayments(Number(reservation.amountTotal ?? 0), payments);
+    const paymentSummary = summarizeReservationPayments(Number(reservation.amountTotal ?? 0), payments, reservation.currency);
     return buildExportRow({ reservation, paquete, paymentSummary });
   });
 

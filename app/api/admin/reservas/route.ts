@@ -35,6 +35,7 @@ import {
 import { db } from '@/lib/firebase';
 import { getVendorById, getReferralByCode } from '@/lib/vendors';
 import { computeCommission, nextPayoutStatusForReservationStatus } from '@/lib/referrals';
+import { editPrice } from '@/lib/sales/finance';
 import { buildBaseSeatReservationSeats, getSeatDepartureId, seatIdsFromLabels } from '@/lib/seats/server';
 import {
   normalizeDigits,
@@ -1520,68 +1521,37 @@ export async function PATCH(request: Request) {
         if (nextPeople > 50 || nextPeople < 1) {
           return NextResponse.json({ error: 'Cantidad de pasajeros inválida.' }, { status: 400 });
         }
-        // When only `people` is sent (no adults/minors breakdown), assume all adults
-        nextAdults = nextPeople;
-        nextMinors = 0;
+        nextMinors = Math.min(nextMinors ?? 0, nextPeople);
+        nextAdults = nextPeople - nextMinors;
         updates.people = nextPeople;
         updates.peopleAdults = nextAdults;
         updates.peopleMinors = nextMinors;
       }
 
-      // Recompute pricing extras when people count or seats change
-      const peopleChanged = typeof payload.people === 'number' && nextPeople !== reservation.people;
-      const seatsPayload = Array.isArray(payload.selectedSeats);
-      if (peopleChanged || seatsPayload) {
-        const paquete = await getPaqueteById(reservation.packageId ?? reservation.experienceId);
-        if (paquete) {
-          const date = payload.date ?? reservation.date;
-          const departureConfig = resolveDepartureConfig(paquete, date);
-          const seatsEnabled = Boolean(departureConfig.seatsEnabled && departureConfig.seatLayoutId);
-          const selectedSeatsForExtras = seatsPayload
-            ? payload.selectedSeats
-            : Array.isArray((reservation as any).selectedSeats)
-              ? (reservation as any).selectedSeats.map((s: any) => String(s))
-              : [];
-          let seatLayoutTemplateForExtras: SeatLayoutTemplate | null = null;
-          if (seatsEnabled && departureConfig.seatLayoutId && selectedSeatsForExtras.length > 0) {
-            const templateSnap = await getDoc(doc(db, 'seatLayouts', departureConfig.seatLayoutId));
-            if (templateSnap.exists()) {
-              seatLayoutTemplateForExtras = { id: templateSnap.id, ...(templateSnap.data() as any) } as SeatLayoutTemplate;
-            }
+      if (updates.people != null || updates.selectedSeats || updates.pickupPoint != null) {
+        const seats = payload.selectedSeats ?? reservation.selectedSeats ?? [];
+        const pickup = updates.pickupPoint ?? reservation.pickupPoint ?? '';
+        const seatsChanged = JSON.stringify([...seats].sort()) !== JSON.stringify([...(reservation.selectedSeats ?? [])].sort());
+        const pkg = seatsChanged || pickup !== (reservation.pickupPoint ?? '').trim()
+          ? await getPaqueteById(reservation.packageId ?? reservation.experienceId) : null;
+        let template: SeatLayoutTemplate | null = null;
+        if (seatsChanged && seats.length && pkg) {
+          const config = resolveDepartureConfig(pkg, payload.date ?? reservation.date);
+          if (config.seatsEnabled && config.seatLayoutId) {
+            const snap = await getDoc(doc(db, 'seatLayouts', config.seatLayoutId));
+            if (snap.exists()) template = { id: snap.id, ...snap.data() } as SeatLayoutTemplate;
           }
-          const pickupPointForExtras =
-            typeof payload.pickupPoint === 'string'
-              ? payload.pickupPoint.trim()
-              : String((reservation as any).pickupPoint ?? '').trim();
-          const resolvedExtras = resolveReservationExtraSelections({
-            paquete,
-            pickupPoint: pickupPointForExtras || null,
-            selectedSeats: selectedSeatsForExtras,
-            seatLayoutTemplate: seatLayoutTemplateForExtras,
-          });
-          const roomSelection = normalizeRoomSelection((payload as any).roomSelection);
-          const roomTypeForPricing = roomSelection.length
-            ? deriveLegacyRoomTypeFromSelection(roomSelection)
-            : (payload as any).roomType ?? (reservation as any).roomType ?? null;
-          const repriced = computeReservationPricing(paquete, date, {
-            people: nextPeople,
-            peopleAdults: nextAdults,
-            peopleMinors: nextMinors,
-            roomType: roomTypeForPricing,
-            selectedExtras: resolvedExtras,
-          });
-          const pricedSelectedExtras = withSinglePassengerSurcharge({
-            selectedExtras: resolvedExtras,
-            baseSubtotalAmount: repriced.baseSubtotalAmount,
-            people: nextPeople,
-          });
-          updates.baseSubtotalAmount = repriced.baseSubtotalAmount;
-          updates.extrasTotalAmount = repriced.extrasTotalAmount;
-          updates.selectedExtras = pricedSelectedExtras.length ? pricedSelectedExtras : null;
-          updates.amountTotal = repriced.subtotalAmount;
-          updates.pricingBaseUnitAmount = repriced.baseUnitAmount;
-          updates.unitAmountAdults = repriced.unitAmountAdults;
-          updates.unitAmountMinors = repriced.unitAmountMinors;
+        }
+        try {
+          const prices = editPrice(reservation, {
+            people: nextPeople, adults: nextAdults, minors: nextMinors, seats, pickup,
+          }, pkg, template);
+          if (prices) {
+            Object.assign(updates, prices);
+            if (reservation.referredBy) updates['referredBy.extrasExcludedAmount'] = prices.extrasTotalAmount;
+          }
+        } catch (error) {
+          return NextResponse.json({ error: (error as Error).message }, { status: 400 });
         }
       }
 

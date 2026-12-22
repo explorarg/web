@@ -140,7 +140,9 @@ test('no reduce el precio oficial cuando el paquete tiene configuracion legacy p
   assert.equal(pricing.baseUnitAmount, 24999000);
   assert.equal(pricing.unitAmountAdults, 24999000);
   assert.equal(pricing.baseSubtotalAmount, 24999000);
-  assert.equal(pricing.subtotalAmount, 24999000);
+  // El porcentaje de seña no reduce la tarifa; el recargo individual se suma aparte.
+  assert.equal(pricing.extrasTotalAmount, 12499500);
+  assert.equal(pricing.subtotalAmount, 37498500);
 });
 
 test('calcula gastos administrativos por persona cuando el paquete lo define', () => {
