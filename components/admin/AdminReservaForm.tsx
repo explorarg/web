@@ -1506,17 +1506,17 @@ export default function AdminReservaForm({
 
       {/* Modal de butacas */}
       <Dialog open={seatDialogOpen} onOpenChange={setSeatDialogOpen}>
-        <DialogContent className="max-w-[90vw] max-h-[90vh]">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-h-[90dvh] sm:max-w-2xl">
+          <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 sm:pl-6">
             <DialogTitle>Seleccionar butacas</DialogTitle>
           </DialogHeader>
-          {seatLoading && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
-            </div>
-          )}
-          {seatData && (
-            <div className="mt-4">
+          <div className="min-h-0 min-w-0 overflow-auto overscroll-contain p-3 sm:p-6">
+            {seatLoading && (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
+              </div>
+            )}
+            {seatData && (
               <SeatMap
                 template={seatData.template}
                 seats={seatData.seats}
@@ -1525,8 +1525,8 @@ export default function AdminReservaForm({
                 maxSelectable={peopleTotal}
                 compact
               />
-            </div>
-          )}
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>
