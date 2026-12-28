@@ -165,6 +165,35 @@ export default function TerminosCondicionesPage() {
                   </li>
                 </ol>
 
+                <h2>Paquetes al exterior – Precios en dólares</h2>
+                <p>
+                  Los precios de los paquetes turísticos a Brasil y demás destinos
+                  internacionales se expresan en dólares estadounidenses (USD),
+                  aunque por limitaciones técnicas del sitio web puedan figurar
+                  con el símbolo «$» o la sigla «ARS».
+                </p>
+                <p>
+                  El pago podrá realizarse en dólares estadounidenses o en pesos
+                  argentinos al tipo de cambio informado por la agencia el día
+                  del pago.
+                </p>
+                <p>
+                  Si por un error de visualización de la moneda se abona en pesos
+                  el importe indicado en dólares, ese pago no cancela el valor
+                  total del paquete. La agencia notificará al pasajero, quien
+                  podrá optar por:
+                </p>
+                <ul>
+                  <li>
+                    <strong>Realizar una nueva reserva</strong> al valor correcto,
+                    descontando el importe ya abonado.
+                  </li>
+                  <li>
+                    <strong>Solicitar la devolución total</strong> de lo abonado,
+                    sin penalidades ni gastos adicionales.
+                  </li>
+                </ul>
+
                 <h2>Datos personales</h2>
                 <p>
                   El pasajero deberá informar sus datos personales en forma
